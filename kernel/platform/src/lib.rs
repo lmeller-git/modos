@@ -28,5 +28,5 @@ impl SupportedPlatform for TargetPlatform {}
 
 #[doc(hidden)]
 pub fn _serial_print(args: Arguments<'_>) {
-    TargetPlatform::write_fmt(args).unwrap();
+    TargetPlatform::write_fmt(args).expect("serial write failed");
 }

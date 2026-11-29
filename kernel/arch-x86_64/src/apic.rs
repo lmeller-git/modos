@@ -41,6 +41,7 @@ pub(crate) fn enable_timer() {
 
 pub(crate) mod lapic {
     use alloc::boxed::Box;
+    use core::num::NonZeroUsize;
 
     use conquer_once::spin::OnceCell;
     use core_local::CLSLazyPtr;
@@ -57,7 +58,7 @@ pub(crate) mod lapic {
 
     pub(super) const TIMER_DIVIDE: TimerDivide = TimerDivide::Div16;
 
-    const XAPIC_MMIO_LEN: usize = 0x1000;
+    const XAPIC_MMIO_LEN: NonZeroUsize = NonZeroUsize::new(0x1000).unwrap();
     /// x2apic registers live at MSR 0x800 + (xapic MMIO offset >> 4).
     const X2APIC_MSR_BASE: u32 = 0x800;
 
@@ -180,13 +181,18 @@ pub(crate) mod lapic {
 
     pub(crate) fn with_lapic<R>(f: impl FnOnce(&mut LocalApic) -> R) -> R {
         interrupts::without_interrupts(|| {
-            LAPIC.with_mut(|slot| f(&mut slot.get_mut().unwrap().lapic))
+            LAPIC.with_mut(|slot| {
+                f(&mut slot
+                    .get_mut()
+                    .expect("the local apic is set up before interrupts are enabled")
+                    .lapic)
+            })
         })
     }
 
     #[expect(dead_code)]
     pub(crate) fn lapic_id() -> u32 {
-        LAPIC.with(|slot| slot.get().unwrap().id)
+        LAPIC.with(|slot| slot.get().expect("local apic not initialised").id)
     }
 
     #[inline]
@@ -203,7 +209,10 @@ pub(crate) mod lapic {
 
     #[cfg(test)]
     mod tests {
-        use irq_interfaces::{TriggerMode, x86::NmiTarget};
+        use irq_interfaces::{
+            TriggerMode,
+            x86::{Lint, NmiTarget},
+        };
 
         use super::*;
 
@@ -220,7 +229,7 @@ pub(crate) mod lapic {
             for (polarity, trigger, expected) in cases {
                 let nmi = LapicNmi {
                     target: NmiTarget::All,
-                    lint: 0,
+                    lint: Lint::Lint0,
                     trigger,
                     polarity,
                 };
@@ -255,9 +264,14 @@ pub(crate) mod timer {
 
     const PIT_HZ: u64 = 1_193_182;
     const TSC_CAL_MS: u64 = 10;
-    const LAPIC_CAL_MS: u64 = 10;
+    const LAPIC_CAL_MS: u32 = 10;
     const CAL_TRIALS: usize = 3;
-    const PIT_COUNT: u16 = ((PIT_HZ * TSC_CAL_MS) / 1000) as u16;
+    #[expect(clippy::cast_possible_truncation, reason = "asserted to fit")]
+    const PIT_COUNT: u16 = {
+        let count = PIT_HZ * TSC_CAL_MS / 1000;
+        assert!(count <= u16::MAX as u64);
+        count as u16
+    };
     /// Give up on the PIT after this many TSC cycles (>= 1 s on any CPU up to 4 GHz, and the
     /// calibration window is only 10 ms).
     const PIT_TIMEOUT_CYCLES: u64 = 4_000_000_000;
@@ -327,6 +341,7 @@ pub(crate) mod timer {
         let secs = ticks / hz;
         let rem = ticks % hz;
         // `rem < hz`, so the fraction is below 1e9; `u128` keeps `rem * 1e9` exact for any `hz`.
+        #[expect(clippy::cast_possible_truncation, reason = "below 1e9")]
         let frac = (u128::from(rem) * 1_000_000_000 / u128::from(hz)) as u64;
         secs.saturating_mul(1_000_000_000).saturating_add(frac)
     }
@@ -341,8 +356,9 @@ pub(crate) mod timer {
             let b = port_b.read() & !0x03; // GATE2 = 0, speaker off
             port_b.write(b);
             cmd.write(0xb0); // channel 2, lobyte/hibyte, mode 0, binary
-            ch2.write(PIT_COUNT as u8);
-            ch2.write((PIT_COUNT >> 8) as u8);
+            let [lo, hi] = PIT_COUNT.to_le_bytes();
+            ch2.write(lo);
+            ch2.write(hi);
 
             port_b.write(b | 0x01); // raise GATE2: start counting
             let t0 = rdtsc_serialized();
@@ -397,7 +413,7 @@ pub(crate) mod timer {
     pub(crate) fn calibrate_lapic_timer() {
         let tsc_hz = TSC_HZ.load(Ordering::Acquire);
 
-        let window_tsc = tsc_hz * LAPIC_CAL_MS / 1000;
+        let window_tsc = tsc_hz * u64::from(LAPIC_CAL_MS) / 1000;
 
         let mut samples = [0u32; CAL_TRIALS];
         with_lapic(|l| {
@@ -407,7 +423,7 @@ pub(crate) mod timer {
         });
         samples.sort_unstable();
 
-        let per_ms = samples[CAL_TRIALS / 2] / LAPIC_CAL_MS as u32;
+        let per_ms = samples[CAL_TRIALS / 2] / LAPIC_CAL_MS;
         assert!(per_ms != 0, "Lapic timer calibration failed");
         LAPIC_TICKS_PER_MS.store(per_ms, Ordering::Release);
         early_println!("[timer] Lapic timer: {} ticks/ms (divide 16)", per_ms);

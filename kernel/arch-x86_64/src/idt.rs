@@ -67,7 +67,7 @@ pub(crate) fn init_idt() {
     idt[InterruptIndex::Spurious as u8].set_handler_fn(spurious_interrupt_handler);
 
     IDT.init_once(|| idt);
-    IDT.get().unwrap().load();
+    IDT.get().expect("initialised above").load();
 }
 
 #[repr(u8)]

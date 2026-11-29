@@ -12,7 +12,7 @@ use crate::conv;
 pub(crate) static PAGETABLE: OnceCell<Mutex<OffsetPageTable<'static>>> = OnceCell::uninit();
 
 pub(crate) fn get_pagetable<'a>() -> &'a Mutex<OffsetPageTable<'static>> {
-    PAGETABLE.get().unwrap()
+    PAGETABLE.get().expect("page table not initialised")
 }
 
 pub(crate) fn init_pagetable(hhdm: Hhdm) {

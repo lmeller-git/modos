@@ -29,9 +29,9 @@ unsafe extern "C" fn _start() -> ! {
     let boot_info = boot::build_bootinfo();
     early_println!("Hello there!");
 
-    let init_once = arch::TargetArch::initialize().unwrap();
+    let init_once = arch::TargetArch::initialize().expect("arch initialised twice");
 
-    arch::TargetArch::early_init(&init_once, &boot_info).unwrap();
+    arch::TargetArch::early_init(&init_once, &boot_info).expect("early init failed");
 
     early_heap::init(&GLOBAL_ALLOCATOR);
 
@@ -40,7 +40,7 @@ unsafe extern "C" fn _start() -> ! {
 
     let late_info = boot_info.into_late();
 
-    arch::TargetArch::late_init(&init_once, &late_info).unwrap();
+    arch::TargetArch::late_init(&init_once, &late_info).expect("late init failed");
     early_println!("Completed late init");
 
     irq::init();

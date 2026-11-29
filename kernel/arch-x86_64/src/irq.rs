@@ -10,6 +10,7 @@ use arch_interfaces::{
 };
 use core_local::CLSLazyPtr;
 use early_log::early_println;
+use kernel_types::cpu::CpuId;
 use spin::Mutex;
 use x86_64::{
     instructions::interrupts,
@@ -69,7 +70,7 @@ impl VectorMap {
             if *word != u64::MAX {
                 let bit = word.trailing_ones() as usize;
                 *word |= 1 << bit;
-                return Some((index * 64 + bit) as u8);
+                return Some(u8::try_from(index * 64 + bit).expect("the map holds 256 vectors"));
             }
         }
         None
@@ -104,11 +105,11 @@ impl IrqDeliveryCapability for X86_64 {
     /// Picks a CPU allowed by `affinity` and a free vector for it.
     fn alloc_target(affinity: Affinity) -> Result<IrqTarget, IrqError> {
         let cpu = match affinity {
-            Affinity::Cpu(cpu) if Self::cpus().any(|id| id == cpu) => cpu,
+            Affinity::Cpu(cpu) if Self::core_exists(cpu) => cpu,
             Affinity::Cpu(_) => return Err(IrqError::InvalidTarget),
-            Affinity::Any => Self::cpus()
-                .nth(NEXT_CPU.fetch_add(1, Ordering::Relaxed) % Self::cpu_count().max(1))
-                .ok_or(IrqError::InvalidTarget)?,
+            Affinity::Any => {
+                CpuId::new(NEXT_CPU.fetch_add(1, Ordering::Relaxed) % Self::cpu_count())
+            }
         };
         let vector = VECTORS.get_on(cpu).ok_or(IrqError::NotInitialized)?;
         let vector =

@@ -1,7 +1,7 @@
 /// Logical ID of a CPU core.
 ///
-/// The ids of a system with `n` cores are exactly `0..n`.
-// TODO: the above is not enforced by this type currently and is checked by consumers instead. This is kinda bad.
+/// The ids of a system with `n` cores are exactly `0..n`. This is a name, not a proof: the arch
+/// checks ids from outside with `CpuDataCapability::contains`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub struct CpuId(usize);

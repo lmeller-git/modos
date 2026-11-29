@@ -1,7 +1,7 @@
 #![no_std]
 
 use core::{
-    mem::ManuallyDrop,
+    num::NonZeroUsize,
     ptr::NonNull,
     sync::atomic::{AtomicPtr, Ordering},
 };
@@ -29,7 +29,7 @@ pub struct Selectors {
 pub struct CPUData {
     pub self_ptr: *const CPUData,
     pub cpu: BootCpu,
-    pub stack: ManuallyDrop<NonNull<u8>>,
+    pub stack: NonNull<u8>,
     pub gdt: GlobalDescriptorTable,
     pub selectors: Selectors,
     pub tss: &'static TaskStateSegment,
@@ -40,8 +40,8 @@ pub struct CPUData {
 
 impl CPUData {
     /// Total count of cores.
-    pub fn cpu_count(&self) -> usize {
-        self.cls_table.len()
+    pub fn cpu_count(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.cls_table.len()).expect("the cls table holds at least the BSP")
     }
 
     /// Makes this cores cls visible to other cores.
@@ -56,7 +56,7 @@ pub fn my_cpu() -> &'static CPUData {
 }
 
 impl CpuDataCapability for Primitive {
-    fn cpu_count() -> usize {
+    fn cpu_count() -> NonZeroUsize {
         my_cpu().cpu_count()
     }
 
@@ -71,9 +71,5 @@ impl CpuDataCapability for Primitive {
     fn public_data_base_of(cpu: CpuId) -> Option<*const ()> {
         let base = my_cpu().cls_table.get(cpu.value())?.load(Ordering::Acquire);
         (!base.is_null()).then_some(base.cast_const().cast())
-    }
-
-    fn cpus() -> impl Iterator<Item = CpuId> {
-        (0..my_cpu().cpu_count()).map(CpuId::new)
     }
 }

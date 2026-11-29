@@ -7,8 +7,8 @@
 //! **Request** ([`request_irq`]):
 //! 1. Claim the requested line.
 //! 2. Arch: `alloc_target`. This names the interrupt and its slot.
-//! 3. Platform: `route(spec, target)`, leaving the line masked.
-//! 4. Publish the descriptor `{spec, handler}` in its slot.
+//! 3. Platform: `route(spec, target)`, leaving the line masked. This returns the routed line.
+//! 4. Publish the descriptor `{line, handler}` in its slot.
 //!
 //! **Dispatch** ([`entry`], lock-free): the arch calls `entry` with the cpu and vector an
 //! interrupt arrived at, then sends EOI.
@@ -31,7 +31,10 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use core::{ptr, sync::atomic::Ordering};
+use core::{
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
 use arch::TargetArch;
 pub use irq_interfaces::{
@@ -59,9 +62,12 @@ mod sync;
 use claims::Claim;
 pub use guard::MaskGuard;
 
+type Line = <TargetPlatform as platform::interface::interrupt::InterruptControllerCapability>::Line;
+
 /// A registered interrupt, published in its slot (see [`slots`]).
 struct Desc {
-    spec: IrqSpec,
+    trigger: TriggerMode,
+    line: Line,
     handler: Box<dyn IrqHandler>,
     /// Released with the descriptor.
     _claim: Claim,
@@ -95,13 +101,17 @@ pub fn request_irq(
         }
     };
     // The line stays masked until the owner unmasks it, so nothing can be delivered yet.
-    if let Err(err) = TargetPlatform::route(spec, target) {
-        TargetArch::free_target(target);
-        return Err(err);
-    }
+    let line = match TargetPlatform::route(spec, target) {
+        Ok(line) => line,
+        Err(err) => {
+            TargetArch::free_target(target);
+            return Err(err);
+        }
+    };
 
     let desc = Box::into_raw(Box::new(Desc {
-        spec,
+        trigger: spec.trigger,
+        line,
         handler,
         _claim: claim,
     }));
@@ -109,7 +119,9 @@ pub fn request_irq(
     slot.store(desc, Ordering::Release);
     Ok(IrqHandle {
         irq: slots::irq_of(target),
-        spec,
+        target,
+        slot,
+        line,
     })
 }
 
@@ -123,13 +135,13 @@ pub fn entry(target: IrqTarget) {
     // Only the cpu a vector is routed to can receive it.
     if let Some(desc) = slots::get(&section, target.vector) {
         let irq = slots::irq_of(target);
-        let level = desc.spec.trigger == TriggerMode::Level;
+        let level = desc.trigger == TriggerMode::Level;
         if level {
-            TargetPlatform::mask(desc.spec);
+            TargetPlatform::mask(desc.line);
         }
         let ret = desc.handler.handle(irq);
         if level && ret != IrqReturn::Defer {
-            TargetPlatform::unmask(desc.spec);
+            TargetPlatform::unmask(desc.line);
         }
     }
 }
@@ -141,7 +153,9 @@ pub fn entry(target: IrqTarget) {
 #[derive(Debug)]
 pub struct IrqHandle {
     irq: IrqNum,
-    spec: IrqSpec,
+    target: IrqTarget,
+    slot: &'static AtomicPtr<Desc>,
+    line: Line,
 }
 
 impl IrqHandle {
@@ -153,13 +167,13 @@ impl IrqHandle {
     /// Masks the source. Masks are not counted.
     pub fn mask(&self) {
         use platform::interface::interrupt::InterruptControllerCapability;
-        TargetPlatform::mask(self.spec);
+        TargetPlatform::mask(self.line);
     }
 
     /// Unmasks the source. Also releases a masked line left by [`IrqReturn::Defer`].
     pub fn unmask(&self) {
         use platform::interface::interrupt::InterruptControllerCapability;
-        TargetPlatform::unmask(self.spec);
+        TargetPlatform::unmask(self.line);
     }
 
     /// Masks the source until the returned guard is dropped.
@@ -180,22 +194,19 @@ impl Drop for IrqHandle {
                 "an IrqHandle was dropped from interrupt context"
             );
 
-            let target = slots::target_of(self.irq);
-            let slot = slots::slot(target).expect("a registered interrupt has a slot");
-
-            TargetPlatform::mask(self.spec);
+            TargetPlatform::mask(self.line);
 
             // Unpublish, then wait for the one cpu that could still be using the descriptor.
-            let desc = slot.swap(ptr::null_mut(), Ordering::AcqRel);
-            sync::synchronize(target.cpu);
+            let desc = self.slot.swap(ptr::null_mut(), Ordering::AcqRel);
+            sync::synchronize(self.target.cpu);
 
             // Only now is the line final: a reader that was still inside `entry` may have
             // unmasked it.
-            TargetPlatform::unroute(self.spec);
+            TargetPlatform::unroute(self.line);
 
             // SAFETY: allocated by `request_irq`, owned by this handle; no CPU can still reach it.
             drop(unsafe { Box::from_raw(desc) });
-            TargetArch::free_target(target);
+            TargetArch::free_target(self.target);
         });
     }
 }

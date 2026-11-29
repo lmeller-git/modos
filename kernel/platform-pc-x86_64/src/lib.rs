@@ -10,6 +10,7 @@ mod pic;
 
 use core::fmt::Write;
 
+pub use ioapic::IoApicLine;
 pub use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
 use platform_interfaces::{
     power::{ExitCode, ShutdownCapability},

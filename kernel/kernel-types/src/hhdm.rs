@@ -1,4 +1,4 @@
-//! Higher-half direct map: all physical memory mapped at one fixed virtual offset.
+//! Higher-half direct map
 
 use core::{num::NonZeroUsize, ptr::NonNull};
 

@@ -22,12 +22,16 @@ pub(crate) const fn to_usize(value: u64) -> usize {
     value as usize
 }
 
+pub(crate) fn to_x86_phys(phys: PhysAddr) -> x86_64::PhysAddr {
+    x86_64::PhysAddr::new(phys.as_usize() as u64)
+}
+
 pub(crate) fn to_x86_frame(frame: PhysMemoryFrame) -> PhysFrame<Size4KiB> {
     PhysFrame::containing_address(x86_64::PhysAddr::new(frame.get().as_usize() as u64))
 }
 
 pub(crate) fn from_x86_frame(frame: PhysFrame<Size4KiB>) -> PhysMemoryFrame {
-    PhysMemoryFrame::containing(PhysAddr::new(to_usize(frame.start_address().as_u64())))
+    PhysMemoryFrame::down(PhysAddr::new(to_usize(frame.start_address().as_u64())))
 }
 
 pub(crate) fn to_x86_page(page: VirtMemoryFrame) -> Page<Size4KiB> {

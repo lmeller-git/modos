@@ -1,6 +1,9 @@
 //! Uncached mapping for device memory
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::{
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use kernel_types::frame::FRAME_4KIB_SIZE;
 use mem_layout::{MMIO_MAX_SIZE, MMIO_START};
@@ -69,8 +72,8 @@ fn plan_window(cursor: usize, phys: u64, len: usize) -> Result<Window, PlanError
 /// # Safety
 ///
 /// `phys` must point to device memory of sufficient length that the caller owns and may access.
-pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: usize) -> VirtAddr {
-    debug_assert!(len > 0);
+pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: NonZeroUsize) -> VirtAddr {
+    let len = len.get();
 
     // Holds the plan of the last attempt, which is the one that succeeded, if any did.
     let mut plan = Err(PlanError::Exhausted);
@@ -93,7 +96,7 @@ pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: usize) -> VirtAddr {
     let mut allocator = get_frame_alloc().lock();
     for i in 0..window.pages as u64 {
         unsafe { mapper.map_to(start_page + i, start_frame + i, flags, &mut *allocator) }
-            .unwrap()
+            .expect("the MMIO window is mapped only once per page")
             .flush();
     }
 
@@ -105,8 +108,12 @@ pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: usize) -> VirtAddr {
 /// # Safety
 ///
 /// See [`map_no_cache`].
-pub(crate) unsafe fn map_mmio(phys: u64, len: usize) -> u64 {
-    unsafe { map_no_cache(PhysAddr::new(phys), len) }.as_u64()
+pub(crate) unsafe fn map_mmio(
+    phys: kernel_types::addr::PhysAddr,
+    len: NonZeroUsize,
+) -> kernel_types::addr::VirtAddr {
+    let virt = unsafe { map_no_cache(crate::conv::to_x86_phys(phys), len) };
+    kernel_types::addr::VirtAddr::new(crate::conv::to_usize(virt.as_u64()))
 }
 
 #[cfg(test)]

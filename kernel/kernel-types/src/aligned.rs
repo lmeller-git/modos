@@ -4,7 +4,7 @@ use core::iter::FusedIterator;
 
 use derive_more::{AsRef, Binary, Display, LowerHex, Octal, UpperHex};
 
-use crate::addr::{PhysAddr, VirtAddr, align_down};
+use crate::addr::{PhysAddr, VirtAddr};
 
 /// An address-like value that [`Aligned`] can hold.
 pub trait Address: Copy + Ord {
@@ -73,13 +73,13 @@ impl<T: Address, const ALIGN: usize> Aligned<T, ALIGN> {
     }
 
     /// The aligned value at or below `value`.
-    pub fn containing(value: T) -> Self {
+    pub fn down(value: T) -> Self {
         const { assert!(ALIGN.is_power_of_two(), "alignment must be a power of two") };
-        Self(T::from_usize(align_down(value.to_usize(), ALIGN)))
+        Self(T::from_usize(value.to_usize() & !(ALIGN - 1)))
     }
 
     /// The aligned value at or above `value`, if it is representable.
-    pub fn round_up(value: T) -> Option<Self> {
+    pub fn up(value: T) -> Option<Self> {
         const { assert!(ALIGN.is_power_of_two(), "alignment must be a power of two") };
         let raw = value.to_usize().checked_next_multiple_of(ALIGN)?;
         Some(Self(T::from_usize(raw)))
@@ -105,8 +105,8 @@ pub struct AlignedRange<T, const ALIGN: usize> {
 impl<T: Address, const ALIGN: usize> AlignedRange<T, ALIGN> {
     /// The largest aligned range inside `[start, end)`.
     pub fn within(start: T, end: T) -> Self {
-        let end = Aligned::containing(end);
-        let start = Aligned::round_up(start).unwrap_or(end);
+        let end = Aligned::down(end);
+        let start = Aligned::up(start).unwrap_or(end);
         Self { start, end }
     }
 
@@ -199,7 +199,7 @@ mod tests {
         use super::*;
 
         fn containing<const ALIGN: usize>(raw: usize) {
-            let start = Aligned::<VirtAddr, ALIGN>::containing(VirtAddr::new(raw));
+            let start = Aligned::<VirtAddr, ALIGN>::down(VirtAddr::new(raw));
             assert_eq!(start.get().as_usize(), raw - raw % ALIGN);
         }
 
@@ -238,8 +238,8 @@ mod tests {
                 let expected = |raw: usize, align: usize| {
                     usize::try_from((raw as u128).div_ceil(align as u128) * align as u128).ok()
                 };
-                let up4 = Aligned::<usize, KIB4>::round_up(raw.0).map(Aligned::get);
-                let up2m = Aligned::<usize, MIB2>::round_up(raw.1).map(Aligned::get);
+                let up4 = Aligned::<usize, KIB4>::up(raw.0).map(Aligned::get);
+                let up2m = Aligned::<usize, MIB2>::up(raw.1).map(Aligned::get);
                 prop_assert_eq!(up4, expected(raw.0, KIB4));
                 prop_assert_eq!(up2m, expected(raw.1, MIB2));
             }

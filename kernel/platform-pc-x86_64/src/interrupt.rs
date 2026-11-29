@@ -3,7 +3,7 @@
 //! Firmware discovery and controller bring-up are inherent PC operations, not part of the generic
 //! platform interface.
 
-use irq_interfaces::x86::IsaIrqCapability;
+use irq_interfaces::x86::{IsaIrq, IsaIrqCapability};
 use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
 use kernel_types::{addr::PhysAddr, cpu::CpuId, hhdm::Hhdm};
 use platform_interfaces::interrupt::{InterruptControllerCapability, IrqError, IrqSpec, IrqTarget};
@@ -43,31 +43,27 @@ impl PcX86_64 {
 }
 
 impl InterruptControllerCapability for PcX86_64 {
-    fn route(spec: IrqSpec, target: IrqTarget) -> Result<(), IrqError> {
+    type Line = ioapic::IoApicLine;
+
+    fn route(spec: IrqSpec, target: IrqTarget) -> Result<Self::Line, IrqError> {
         ioapic::IoApicManager::global()?.route(spec, target)
     }
 
-    fn mask(spec: IrqSpec) {
-        if let Ok(mgr) = ioapic::IoApicManager::global() {
-            mgr.set_masked(spec, true);
-        }
+    fn mask(line: Self::Line) {
+        line.set_masked(true);
     }
 
-    fn unmask(spec: IrqSpec) {
-        if let Ok(mgr) = ioapic::IoApicManager::global() {
-            mgr.set_masked(spec, false);
-        }
+    fn unmask(line: Self::Line) {
+        line.set_masked(false);
     }
 
-    fn unroute(spec: IrqSpec) {
-        if let Ok(mgr) = ioapic::IoApicManager::global() {
-            mgr.park(spec);
-        }
+    fn unroute(line: Self::Line) {
+        line.park();
     }
 }
 
 impl IsaIrqCapability for PcX86_64 {
-    fn isa_irq(irq: u8) -> Result<IrqSpec, IrqError> {
+    fn isa_irq(irq: IsaIrq) -> Result<IrqSpec, IrqError> {
         Ok(ioapic::IoApicManager::global()?.isa_irq_line(irq))
     }
 }

@@ -1,5 +1,7 @@
 //! Fixed stack regions. Every stack sits directly above its own unmapped guard page.
 
+use core::ptr::{self, NonNull};
+
 use mem_layout::{
     CORE_STACK_SIZE,
     CORE_STACK_START,
@@ -43,7 +45,7 @@ impl StackRegion {
     }
 
     /// Maps stack `index` (writable, non-executable) and returns its top.
-    pub(crate) fn map(self, index: usize) -> VirtAddr {
+    pub(crate) fn map(self, index: usize) -> NonNull<u8> {
         let base = self.base(index);
         let pages = Page::<Size4KiB>::range(
             Page::containing_address(VirtAddr::new(base as u64)),
@@ -53,7 +55,9 @@ impl StackRegion {
         let mut frame_alloc = crate::frame::get_frame_alloc().lock();
         let mut pagetable = crate::page::get_pagetable().lock();
         for page in pages {
-            let frame = frame_alloc.allocate_frame().unwrap();
+            let frame = frame_alloc
+                .allocate_frame()
+                .expect("out of memory mapping a stack");
             unsafe {
                 pagetable.map_to(
                     page,
@@ -62,11 +66,14 @@ impl StackRegion {
                     &mut *frame_alloc,
                 )
             }
-            .unwrap()
+            .expect("each stack is mapped once")
             .flush();
         }
 
-        VirtAddr::new((base + self.size) as u64)
+        let top = ptr::with_exposed_provenance_mut(base + self.size);
+        // SAFETY: `top > base >= PAGE`, and `mem-layout` keeps every region inside the address
+        // space, so the sum did not wrap.
+        unsafe { NonNull::new_unchecked(top) }
     }
 }
 

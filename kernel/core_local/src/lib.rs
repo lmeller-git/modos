@@ -331,7 +331,8 @@ pub fn allocate_cls_block() -> *mut [u8] {
     }
 
     let padded = size.next_multiple_of(CACHE_LINE);
-    let layout = Layout::from_size_align(padded, CACHE_LINE).unwrap();
+    let layout =
+        Layout::from_size_align(padded, CACHE_LINE).expect("the cpu-local section fits a Layout");
     unsafe {
         let ptr = alloc::alloc::alloc(layout);
         if ptr.is_null() {
