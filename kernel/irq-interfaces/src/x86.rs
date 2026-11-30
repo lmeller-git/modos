@@ -2,14 +2,30 @@
 
 use alloc::vec::Vec;
 
+use kernel_types::addr::PhysAddr;
+
 use crate::{IrqError, IrqSpec, Polarity, TriggerMode};
 
 /// One I/O APIC as described by firmware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoApicInfo {
     pub id: u8,
-    pub phys: u64,
+    pub phys: PhysAddr,
     pub gsi_base: u32,
+}
+
+/// A legacy ISA IRQ, `0..16`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IsaIrq(u8);
+
+impl IsaIrq {
+    pub const fn new(raw: u8) -> Option<Self> {
+        if raw < 16 { Some(Self(raw)) } else { None }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
 }
 
 /// A firmware override for a legacy ISA IRQ.
@@ -40,12 +56,29 @@ pub enum NmiTarget {
     Uid(u32),
 }
 
+/// A local APIC interrupt pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lint {
+    Lint0,
+    Lint1,
+}
+
+impl Lint {
+    /// The pin firmware numbers `raw` (0 or 1).
+    pub const fn new(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Lint0),
+            1 => Some(Self::Lint1),
+            _ => None,
+        }
+    }
+}
+
 /// "LINT `lint` of `target` is wired to NMI."
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LapicNmi {
     pub target: NmiTarget,
-    /// 0 for LINT0, 1 for LINT1.
-    pub lint: u8,
+    pub lint: Lint,
     pub trigger: TriggerMode,
     pub polarity: Polarity,
 }
@@ -71,8 +104,8 @@ impl LapicNmiTable {
                 NmiTarget::All => true,
                 NmiTarget::Uid(u) => uid == Some(u),
             };
-            if applies && let Some(slot) = out.get_mut(line.lint as usize) {
-                *slot = Some(line);
+            if applies {
+                out[line.lint as usize] = Some(line);
             }
         }
         out
@@ -83,7 +116,7 @@ impl LapicNmiTable {
 pub trait IsaIrqCapability {
     /// Resolves ISA IRQ `irq`. Defaults to an identity-mapped, edge-triggered, active-high line
     /// when firmware has no override.
-    fn isa_irq(irq: u8) -> Result<IrqSpec, IrqError>;
+    fn isa_irq(irq: IsaIrq) -> Result<IrqSpec, IrqError>;
 }
 
 #[cfg(test)]
@@ -101,7 +134,7 @@ mod tests {
         fn nmi() -> impl Strategy<Value = LapicNmi> {
             (
                 prop_oneof![Just(NmiTarget::All), (0..4u32).prop_map(NmiTarget::Uid)],
-                0..4u8,
+                prop_oneof![Just(Lint::Lint0), Just(Lint::Lint1)],
                 prop_oneof![Just(TriggerMode::Edge), Just(TriggerMode::Level)],
                 prop_oneof![Just(Polarity::ActiveHigh), Just(Polarity::ActiveLow)],
             )
@@ -117,8 +150,8 @@ mod tests {
             #![proptest_config(config())]
 
             /// Each LINT gets a line that targets this core (all cores, or its UID) and names that
-            /// LINT, if there is one. Lines for LINT >= 2 are ignored; an unknown APIC id only
-            /// matches `All` lines. Which of several matching lines wins is not pinned.
+            /// LINT, if there is one. An unknown APIC id only matches `All` lines. Which of several
+            /// matching lines wins is not pinned.
             #[test]
             fn lints_for(
                 cpus in prop::collection::btree_map(0..4u32, 0..4u32, 0..4),
@@ -130,7 +163,7 @@ mod tests {
                 let table = LapicNmiTable { cpus, lines };
 
                 let got = table.lints_for(apic_id);
-                for lint in 0..2u8 {
+                for (index, lint) in [Lint::Lint0, Lint::Lint1].into_iter().enumerate() {
                     let matching: Vec<_> = table.lines.iter().copied().filter(|l| {
                         l.lint == lint
                             && match l.target {
@@ -138,7 +171,7 @@ mod tests {
                                 NmiTarget::Uid(u) => uid == Some(u),
                             }
                     }).collect();
-                    match got[usize::from(lint)] {
+                    match got[index] {
                         Some(line) => prop_assert!(matching.contains(&line)),
                         None => prop_assert!(matching.is_empty()),
                     }

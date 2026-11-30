@@ -5,7 +5,13 @@ use alloc::boxed::Box;
 
 use arch::{TargetArch, interface::cpu::CpuDataCapability};
 use early_log::early_println;
-use irq::{Affinity, IrqHandler, IrqNum, IrqReturn, x86::IsaIrqCapability};
+use irq::{
+    Affinity,
+    IrqHandler,
+    IrqNum,
+    IrqReturn,
+    x86::{IsaIrq, IsaIrqCapability},
+};
 use platform::TargetPlatform;
 use x86_64::instructions::port::Port;
 
@@ -34,7 +40,8 @@ impl IrqHandler for Keyboard {
 
 /// Registers the keyboard on the BSP and leaves it registered for the kernel's lifetime.
 pub(crate) fn init() {
-    let spec = TargetPlatform::isa_irq(1).expect("failed to resolve the keyboard irq");
+    const KEYBOARD: IsaIrq = IsaIrq::new(1).unwrap();
+    let spec = TargetPlatform::isa_irq(KEYBOARD).expect("failed to resolve the keyboard irq");
     let bsp = TargetArch::my_cpu().logical_id;
     let handle = irq::request_irq(spec, Box::new(Keyboard), Affinity::Cpu(bsp))
         .expect("failed to register the keyboard handler");

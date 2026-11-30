@@ -8,10 +8,12 @@ extern crate std;
 compile_error!("kernel_acpi currently only supports x86_64");
 
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
 use acpi::{
     AcpiError,
     AcpiTables,
+    MadtError,
     platform::{AcpiPlatform, InterruptModel, interrupt::Apic},
     sdt::madt::{
         Madt,
@@ -25,9 +27,12 @@ use irq_interfaces::{
     IrqSpec,
     Polarity,
     TriggerMode,
-    x86::{CpuInfo, IoApicInfo, IsaOverride, LapicNmi, LapicNmiTable, NmiSource, NmiTarget},
+    x86::{CpuInfo, IoApicInfo, IsaOverride, LapicNmi, LapicNmiTable, Lint, NmiSource, NmiTarget},
 };
-use kernel_types::{addr::PhysAddr, hhdm::Hhdm};
+use kernel_types::{
+    addr::{PhysAddr, VirtAddr},
+    hhdm::Hhdm,
+};
 
 mod handler;
 pub use handler::KernelAcpiHandler;
@@ -42,7 +47,7 @@ pub type NanosFn = fn() -> u64;
 /// # Safety
 ///
 /// `phys` must reference device memory owned by the caller, and the mapping must stay valid for the lifetime of the device.
-pub type MapMmioFn = unsafe fn(phys: u64, len: usize) -> u64;
+pub type MapMmioFn = unsafe fn(phys: PhysAddr, len: NonZeroUsize) -> VirtAddr;
 
 /// Firmware-described interrupt topology of a PC.
 ///
@@ -147,6 +152,7 @@ fn line(gsi: u32, p: AcpiPolarity, t: AcpiTriggerMode) -> IrqSpec {
 
 /// LINT `lint` of `processor` (`None`: every processor) wired to NMI with MPS INTI `flags`.
 fn local_nmi(processor: Option<u32>, lint: u8, flags: u16) -> Result<LapicNmi, AcpiError> {
+    let lint = Lint::new(lint).ok_or(AcpiError::InvalidMadt(MadtError::InvalidLocalNmiLine))?;
     let (p, t) = parse_mps_inti_flags(flags)?;
     Ok(LapicNmi {
         target: processor.map_or(NmiTarget::All, NmiTarget::Uid),
@@ -195,7 +201,7 @@ fn apic_parse(apic: Apic, cpus: Vec<CpuInfo>, lapic_nmis: Vec<LapicNmi>) -> Inte
             .iter()
             .map(|io| IoApicInfo {
                 id: io.id,
-                phys: u64::from(io.address),
+                phys: PhysAddr::new(io.address as usize),
                 gsi_base: io.global_system_interrupt_base,
             })
             .collect(),
@@ -343,18 +349,35 @@ mod tests {
             let expected = [
                 LapicNmi {
                     target: NmiTarget::All,
-                    lint: 1,
+                    lint: Lint::Lint1,
                     trigger: TriggerMode::Edge,
                     polarity: Polarity::ActiveHigh,
                 },
                 LapicNmi {
                     target: NmiTarget::Uid(3),
-                    lint: 0,
+                    lint: Lint::Lint0,
                     trigger: TriggerMode::Level,
                     polarity: Polarity::ActiveLow,
                 },
             ];
             assert_eq!(got, expected);
+        }
+
+        /// Only LINT0 and LINT1 exist; any other pin rejects the table.
+        #[test]
+        fn lint() {
+            for raw in 0..=u8::MAX {
+                let got = local_nmi(None, raw, 0).map(|n| n.lint);
+                let ok = match raw {
+                    0 => matches!(got, Ok(Lint::Lint0)),
+                    1 => matches!(got, Ok(Lint::Lint1)),
+                    _ => matches!(
+                        got,
+                        Err(AcpiError::InvalidMadt(MadtError::InvalidLocalNmiLine))
+                    ),
+                };
+                assert!(ok, "{raw}: {got:?}");
+            }
         }
     }
 }

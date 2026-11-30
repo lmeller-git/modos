@@ -1,8 +1,9 @@
 use alloc::boxed::Box;
-use core::num::NonZeroUsize;
+use core::{num::NonZeroUsize, ptr::NonNull};
 
 use kernel_types::{
     addr::{PhysAddr, VirtAddr},
+    cpu::CpuId,
     hhdm::Hhdm,
 };
 use limine::{
@@ -28,7 +29,7 @@ use crate::{
     EarlyBootInfo,
     LateBootInfo,
     memmap::MemoryMap,
-    mp::{BootCpu, CpuEntry, CpuTable, MpBootInfo},
+    mp::{CpuEntry, CpuTable, MpBootInfo},
 };
 
 /// Sets the base revision to the latest revision supported by the crate.
@@ -140,18 +141,18 @@ fn rsdp_phys(addr: usize, hhdm: Option<Hhdm>) -> Option<PhysAddr> {
 
 pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInfo {
     let mp_info = MP_REQUEST.response().map(|response| {
-        let cpus = CpuTable::from_raw(
+        let (cpus, handles) = CpuTable::from_raw(
             response
                 .cpus()
                 .iter()
-                .map(|core_data| (u64::from(core_data.processor_id), core_data.lapic_id)),
+                .map(|&info| (u64::from(info.processor_id), info.lapic_id, info)),
             response.bsp_lapic_id,
         )
         .unwrap_or_else(|err| panic!("invalid cpu list from the bootloader: {err}"));
         MpBootInfo {
             flags: response.flags,
             cpus,
-            start_cpu,
+            starter: Starter(handles),
         }
     });
 
@@ -175,25 +176,24 @@ pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInf
 
 struct StartPacket {
     entry: CpuEntry,
-    arg: usize,
+    arg: NonNull<()>,
 }
 
 unsafe extern "C" fn ap_trampoline(info: &MpInfo) -> ! {
+    // SAFETY: `Starter::start` passed a leaked `StartPacket` as the extra argument.
     let StartPacket { entry, arg } =
         *unsafe { Box::from_raw(info.extra_argument() as *mut StartPacket) };
     (entry)(arg)
 }
 
-fn start_cpu(cpu: &BootCpu, entry: CpuEntry, arg: usize) {
-    let info = MP_REQUEST
-        .response()
-        .unwrap()
-        .cpus()
-        .iter()
-        .find(|i| i.lapic_id == cpu.hw_id)
-        .unwrap();
-    let packet = Box::leak(Box::new(StartPacket { entry, arg }));
-    info.bootstrap(ap_trampoline, packet as *mut _ as u64);
+/// Limine's `MpInfo` of every cpu, indexed by logical id.
+pub(crate) struct Starter(Box<[&'static MpInfo]>);
+
+impl Starter {
+    pub(crate) fn start(&self, cpu: CpuId, entry: CpuEntry, arg: NonNull<()>) {
+        let packet = Box::leak(Box::new(StartPacket { entry, arg }));
+        self.0[cpu.value()].bootstrap(ap_trampoline, packet as *mut StartPacket as u64);
+    }
 }
 
 // `build_early_bootinfo` transmutes limine's entries into ours, and the constants are copies.

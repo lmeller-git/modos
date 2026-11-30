@@ -21,7 +21,7 @@ pub(crate) fn init_frame_alloc(memmap: &MemoryMap<'_>, hhdm: Hhdm) {
 
 pub(crate) fn get_frame_alloc<'a>()
 -> &'a Mutex<impl FrameAllocator<Size4KiB> + FrameDeallocator<Size4KiB>> {
-    FRAME_ALLOC.get().unwrap()
+    FRAME_ALLOC.get().expect("frame allocator not initialised")
 }
 
 pub(crate) struct LinkedListFrameAllocator {
@@ -163,7 +163,7 @@ unsafe impl FrameAllocator<Size4KiB> for LinkedListFrameAllocator {
             .to_phys(VirtAddr::new(head.addr().get()))
             .expect("free list entry outside the HHDM");
         unsafe { head.cast::<u8>().write_bytes(0, FRAME_4KIB_SIZE) };
-        Some(conv::to_x86_frame(PhysMemoryFrame::containing(phys)))
+        Some(conv::to_x86_frame(PhysMemoryFrame::down(phys)))
     }
 }
 

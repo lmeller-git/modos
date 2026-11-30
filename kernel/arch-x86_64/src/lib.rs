@@ -8,7 +8,7 @@ extern crate std;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
     hint::spin_loop,
-    mem::ManuallyDrop,
+    num::NonZeroUsize,
     ptr::{self, NonNull, null},
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
 };
@@ -106,7 +106,7 @@ impl InitCapability for X86_64 {
 }
 
 impl CpuDataCapability for X86_64 {
-    fn cpu_count() -> usize {
+    fn cpu_count() -> NonZeroUsize {
         Primitive::cpu_count()
     }
 
@@ -120,10 +120,6 @@ impl CpuDataCapability for X86_64 {
 
     fn public_data_base_of(cpu: CpuId) -> Option<*const ()> {
         Primitive::public_data_base_of(cpu)
-    }
-
-    fn cpus() -> impl Iterator<Item = CpuId> {
-        Primitive::cpus()
     }
 }
 
@@ -195,10 +191,6 @@ fn comm_init(boot_info: &LateBootInfo) -> APBringupSync {
     }
 }
 
-fn build_core_stack(logical_id: usize) -> NonNull<u8> {
-    NonNull::new(stack::CORE_STACKS.map(logical_id).as_mut_ptr()).unwrap()
-}
-
 impl SmpCapability for X86_64 {
     type InitToken = X86_64Init;
 
@@ -247,10 +239,10 @@ impl SmpCapability for X86_64 {
                 gate: comm.gate.clone(),
             }));
 
-            (mp_info.start_cpu)(
-                cpu,
+            mp_info.start_cpu(
+                cpu.logical_id,
                 core_startup_trampoline,
-                my_packet as *mut CPUStartupData as usize,
+                NonNull::from(my_packet).cast(),
             );
         }
 
@@ -276,9 +268,9 @@ fn bsp_release(packet: &'static mut BSPReleaseData) -> ! {
     }
 }
 
-fn core_startup_trampoline(arg: usize) -> ! {
-    assert_ne!(arg, 0);
-    let my_packet = unsafe { &mut *(arg as *mut CPUStartupData) };
+fn core_startup_trampoline(arg: NonNull<()>) -> ! {
+    // SAFETY: `core_release` passes a leaked `CPUStartupData` that only this core uses.
+    let my_packet = unsafe { arg.cast::<CPUStartupData>().as_mut() };
 
     unsafe {
         apply_cs(&my_packet.cs);
@@ -311,7 +303,10 @@ extern "C" fn bsp_main(packet: &'static mut BSPReleaseData) -> ! {
 
     // we can reclaim bootloader memory now
     if let Some(memmap) = boot_info.memmap.as_ref() {
-        let mut frame_alloc = frame::FRAME_ALLOC.get().unwrap().lock();
+        let mut frame_alloc = frame::FRAME_ALLOC
+            .get()
+            .expect("frame allocator not initialised")
+            .lock();
         for region in memmap
             .iter()
             .filter(|region| region.kind() == RegionKind::BootloaderReclaimable)
@@ -344,7 +339,7 @@ extern "C" fn ap_main(my_packet: &'static mut CPUStartupData) -> ! {
     data.publish_cls();
 
     irq::init();
-    idt::IDT.get().unwrap().load();
+    idt::IDT.get().expect("the BSP built the IDT").load();
 
     apic::init_ap();
 
@@ -470,14 +465,17 @@ impl InterruptHandlerCapability for X86_64 {
 }
 
 fn early_init(boot_info: &EarlyBootInfo<'_>) {
-    let hhdm = boot_info.hhdm.unwrap();
+    let hhdm = boot_info.hhdm.expect("the bootloader provides an HHDM");
     page::init_pagetable(hhdm);
-    frame::init_frame_alloc(&boot_info.memmap.unwrap(), hhdm);
+    let memmap = boot_info
+        .memmap
+        .expect("the bootloader provides a memory map");
+    frame::init_frame_alloc(&memmap, hhdm);
     init_xmm();
 }
 
 fn build_cpu(cpu: &BootCpu, cls_table: &'static [AtomicPtr<u8>]) -> &'static mut CPUData {
-    let bsp_stack = build_core_stack(cpu.logical_id.value());
+    let stack = stack::CORE_STACKS.map(cpu.logical_id.value());
     let tss = build_tss(cpu.logical_id.value());
     let tss = Box::leak(Box::new(tss));
     let (gdt, selectors) = build_gdt(tss);
@@ -486,7 +484,7 @@ fn build_cpu(cpu: &BootCpu, cls_table: &'static [AtomicPtr<u8>]) -> &'static mut
     let my_data = CPUData {
         self_ptr: null(),
         cpu: *cpu,
-        stack: ManuallyDrop::new(bsp_stack),
+        stack,
         gdt,
         selectors,
         tss,
@@ -530,8 +528,8 @@ fn late_init(boot_info: &LateBootInfo) {
 
     apic::timer::init_clock(boot_info.tsc_hz);
 
-    let hhdm = boot_info.hhdm.unwrap();
-    let rsdp = boot_info.rsdp.unwrap();
+    let hhdm = boot_info.hhdm.expect("the bootloader provides an HHDM");
+    let rsdp = boot_info.rsdp.expect("the bootloader provides an RSDP");
 
     let config = unsafe { TargetPlatform::parse_config(hhdm, rsdp, apic::timer::nanos_since_boot) }
         .expect("failed to discover the platform interrupt topology");
@@ -575,21 +573,9 @@ fn init_xmm() {
 
 /// Converts to the x86_64 flags
 fn page_table_flags(flags: arch_interfaces::mm::PageFlags) -> PageTableFlags {
-    PageTableFlags::from_bits(flags.bits()).expect("PageFlags are a subset of the hardware flags")
+    PageTableFlags::from_bits_retain(flags.bits())
 }
 
-#[cfg(test)]
-mod tests {
-    use arch_interfaces::mm::PageFlags;
-
-    use super::*;
-
-    /// Every flag we define (including the OS bits) converts to the same hardware bits.
-    #[test]
-    fn page_flags_convert() {
-        assert_eq!(
-            page_table_flags(PageFlags::all()).bits(),
-            PageFlags::all().bits()
-        );
-    }
-}
+// `PageFlags` uses the hardware bit layout, so the conversion keeps every bit.
+const _: () =
+    assert!(PageTableFlags::from_bits(arch_interfaces::mm::PageFlags::all().bits()).is_some());

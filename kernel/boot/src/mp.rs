@@ -1,4 +1,5 @@
 use alloc::{boxed::Box, vec::Vec};
+use core::ptr::NonNull;
 
 use derive_more::{Deref, Display, Error};
 use kernel_types::cpu::CpuId;
@@ -11,7 +12,7 @@ pub struct BootCpu {
     pub is_bsp: bool,
 }
 
-pub type CpuEntry = fn(usize) -> !;
+pub type CpuEntry = fn(NonNull<()>) -> !;
 
 /// Why raw bootloader data does not describe a [`CpuTable`].
 #[derive(Clone, Copy, Debug, Display, Error, PartialEq, Eq)]
@@ -27,15 +28,16 @@ pub enum CpuTableError {
 pub struct CpuTable(Box<[BootCpu]>);
 
 impl CpuTable {
-    /// Builds the table from `(processor_id, hw_id)` pairs, assigning dense [`CpuId`]s.
+    /// Builds the table from `(processor_id, hw_id, handle)` triples, assigning dense
+    /// [`CpuId`]s, and returns the handles indexed by the new ids.
     ///
     /// The BSP gets id 0; the other cores follow ordered by `(processor_id, hw_id)`.
-    pub fn from_raw(
-        raw: impl IntoIterator<Item = (u64, u32)>,
+    pub fn from_raw<H>(
+        raw: impl IntoIterator<Item = (u64, u32, H)>,
         bsp_hw_id: u32,
-    ) -> Result<Self, CpuTableError> {
+    ) -> Result<(Self, Box<[H]>), CpuTableError> {
         let mut raw: Vec<_> = raw.into_iter().collect();
-        let mut hw_ids: Vec<u32> = raw.iter().map(|&(_, hw_id)| hw_id).collect();
+        let mut hw_ids: Vec<u32> = raw.iter().map(|&(_, hw_id, _)| hw_id).collect();
         hw_ids.sort_unstable();
         if let Some(pair) = hw_ids.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(CpuTableError::DuplicateHwId(pair[0]));
@@ -44,18 +46,23 @@ impl CpuTable {
             return Err(CpuTableError::MissingBsp(bsp_hw_id));
         }
 
-        raw.sort_unstable();
-        raw.sort_by_key(|&(_, hw_id)| hw_id != bsp_hw_id);
-        let cpus = raw
+        // Hardware ids are unique, so the order is total.
+        raw.sort_unstable_by_key(|&(processor_id, hw_id, _)| {
+            (hw_id != bsp_hw_id, processor_id, hw_id)
+        });
+        let (cpus, handles) = raw
             .into_iter()
             .enumerate()
-            .map(|(index, (_, hw_id))| BootCpu {
-                logical_id: CpuId::new(index),
-                hw_id,
-                is_bsp: hw_id == bsp_hw_id,
+            .map(|(index, (_, hw_id, handle))| {
+                let cpu = BootCpu {
+                    logical_id: CpuId::new(index),
+                    hw_id,
+                    is_bsp: hw_id == bsp_hw_id,
+                };
+                (cpu, handle)
             })
-            .collect();
-        Ok(Self(cpus))
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        Ok((Self(cpus.into()), handles.into()))
     }
 
     pub fn bsp(&self) -> &BootCpu {
@@ -71,7 +78,28 @@ impl CpuTable {
 pub struct MpBootInfo {
     pub flags: u32,
     pub cpus: CpuTable,
-    pub start_cpu: fn(&BootCpu, CpuEntry, usize),
+    pub(crate) starter: Starter,
+}
+
+impl MpBootInfo {
+    /// Starts `cpu`, which calls `entry(arg)` on its own bootloader stack.
+    pub fn start_cpu(&self, cpu: CpuId, entry: CpuEntry, arg: NonNull<()>) {
+        self.starter.start(cpu, entry, arg);
+    }
+}
+
+#[cfg(feature = "limine")]
+pub(crate) use crate::limine::Starter;
+
+/// Without a bootloader there is no cpu list to start.
+#[cfg(not(feature = "limine"))]
+pub(crate) enum Starter {}
+
+#[cfg(not(feature = "limine"))]
+impl Starter {
+    fn start(&self, _: CpuId, _: CpuEntry, _: NonNull<()>) {
+        match *self {}
+    }
 }
 
 #[cfg(test)]
@@ -110,8 +138,9 @@ mod tests {
                     (0..=u32::MAX).find(|h| raw.iter().all(|r| r.1 != *h)).unwrap()
                 };
 
-                let cpus = match CpuTable::from_raw(raw.iter().copied(), bsp) {
-                    Ok(cpus) => cpus,
+                let with_handles = |raw: &[(u64, u32)]| raw.iter().map(|&(p, hw)| (p, hw, hw)).collect::<Vec<_>>();
+                let (cpus, handles) = match CpuTable::from_raw(with_handles(&raw), bsp) {
+                    Ok(table) => table,
                     Err(err) => {
                         prop_assert_eq!((err, bsp_present), (CpuTableError::MissingBsp(bsp), false));
                         return Ok(());
@@ -138,7 +167,11 @@ mod tests {
                 let others: Vec<_> = cpus.iter().filter(|c| !c.is_bsp).map(|c| (processor(c.hw_id), c.hw_id)).collect();
                 prop_assert!(others.is_sorted());
 
-                prop_assert_eq!(CpuTable::from_raw(shuffled, bsp), Ok(cpus));
+                // Each handle travels with its cpu.
+                let hw: Vec<_> = cpus.iter().map(|c| c.hw_id).collect();
+                prop_assert_eq!(&*handles, &*hw);
+
+                prop_assert_eq!(CpuTable::from_raw(with_handles(&shuffled), bsp), Ok((cpus, handles)));
             }
 
             /// A hardware id listed twice (under any processor ids) is rejected.
@@ -152,7 +185,7 @@ mod tests {
                 let duplicate = raw[pick.index(raw.len())].1;
                 raw.push((processor, duplicate));
                 prop_assert_eq!(
-                    CpuTable::from_raw(raw, duplicate),
+                    CpuTable::from_raw(raw.into_iter().map(|(p, hw)| (p, hw, ())), duplicate),
                     Err(CpuTableError::DuplicateHwId(duplicate))
                 );
             }

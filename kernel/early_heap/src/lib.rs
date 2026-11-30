@@ -67,9 +67,9 @@ pub mod linked_list {
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            if let Some(nn_ptr) = NonNull::new(ptr) {
-                unsafe { self.lock().deallocate(nn_ptr, layout) };
-            }
+            // SAFETY: the `GlobalAlloc` contract: `ptr` came from `alloc` with `layout`, so it is
+            // non-null and a live block of this heap.
+            unsafe { self.lock().deallocate(NonNull::new_unchecked(ptr), layout) };
         }
     }
 
@@ -158,8 +158,8 @@ pub mod linked_list {
         proptest! {
             #![proptest_config(config())]
 
-            /// Exhaustion yields null rather than a panic, `dealloc(null)` is a no-op, and
-            /// freeing everything gives the whole heap back.
+            /// Exhaustion yields null rather than a panic, and freeing everything gives the whole
+            /// heap back.
             #[test]
             fn exhaustion_and_reuse(layout in layout()) {
                 let heap = TestHeap::new();
@@ -167,7 +167,6 @@ pub mod linked_list {
                 let first = heap.exhaust(layout);
                 prop_assert!(!first.is_empty());
 
-                unsafe { heap.heap.dealloc(null_mut(), layout) };
                 for &ptr in &first {
                     unsafe { heap.heap.dealloc(ptr, layout) };
                 }
@@ -226,17 +225,17 @@ pub mod linked_list {
 pub fn init(alloc: &SafeHeap) {
     let page_range = {
         let heap_start = VirtAddr::new(KERNEL_HEAP_START);
-        let heap_end = heap_start + KERNEL_HEAP_SIZE;
-        let heap_start_page = VirtMemoryFrame::containing(heap_start);
-        let heap_end_page = VirtMemoryFrame::containing(heap_end);
+        let heap_end = VirtAddr::new(KERNEL_HEAP_START + KERNEL_HEAP_SIZE);
+        let heap_start_page = VirtMemoryFrame::down(heap_start);
+        let heap_end_page = VirtMemoryFrame::down(heap_end);
         VirtMemoryFrame::range(heap_start_page, heap_end_page)
     };
 
     for page in page_range {
-        let frame = TargetArch::allocate().unwrap();
+        let frame = TargetArch::allocate().expect("out of memory mapping the heap");
         let flags = PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::GLOBAL;
         unsafe { TargetArch::map_to_global(page, frame, flags) }
-            .unwrap()
+            .expect("the heap is mapped once")
             .flush();
     }
     unsafe { alloc.init(KERNEL_HEAP_START as *mut u8, KERNEL_HEAP_SIZE) };

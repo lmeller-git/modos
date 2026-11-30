@@ -1,12 +1,20 @@
+use core::num::NonZeroUsize;
+
 use boot::{LateBootInfo, mp::BootCpu};
 use kernel_types::cpu::CpuId;
 
 /// Architectures supporting this can be queried for various information regarding cpu topology and core state.
 pub trait CpuDataCapability {
     /// Returns the total count of active cores.
-    fn cpu_count() -> usize;
+    fn cpu_count() -> NonZeroUsize;
+    /// Whether `cpu` names a valid core of this system.
+    fn core_exists(cpu: CpuId) -> bool {
+        cpu.value() < Self::cpu_count().get()
+    }
     /// Returns an iterator over all active logical core ids, which are exactly `0..cpu_count()`.
-    fn cpus() -> impl Iterator<Item = CpuId>;
+    fn cpus() -> impl Iterator<Item = CpuId> {
+        (0..Self::cpu_count().get()).map(CpuId::new)
+    }
     /// Returns data representing the core we are on.
     fn my_cpu() -> BootCpu;
     /// Returns the base address at which this cores public data is stored.

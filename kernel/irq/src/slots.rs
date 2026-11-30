@@ -9,7 +9,6 @@ use core::{
 
 use arch::{TargetArch, interface::interrupt::IrqDeliveryCapability};
 use core_local::CLSLazyPtr;
-use kernel_types::cpu::CpuId;
 
 use crate::{Desc, IrqError, IrqNum, IrqTarget, sync::ReadGuard};
 
@@ -35,15 +34,6 @@ pub(crate) fn irq_of(target: IrqTarget) -> IrqNum {
         .and_then(|base| u32::try_from(base + vector).ok())
         .expect("irq number space exhausted");
     IrqNum::new(raw)
-}
-
-/// The delivery target `irq` names.
-pub(crate) fn target_of(irq: IrqNum) -> IrqTarget {
-    let raw = irq.raw() as usize;
-    IrqTarget {
-        cpu: CpuId::new(raw / VECTORS),
-        vector: (raw % VECTORS) as u32,
-    }
 }
 
 /// The slot of `target`, creating its CPU's table if needed.
@@ -72,6 +62,7 @@ pub(crate) fn get<'a>(_section: &'a ReadGuard<'_>, vector: u32) -> Option<&'a De
 
 #[cfg(test)]
 mod tests {
+    use kernel_types::cpu::CpuId;
     use proptest::prelude::*;
     use test_host::{config, panics};
 
@@ -93,6 +84,10 @@ mod tests {
                 vector in 0..VECTORS as u32,
                 raw in any::<u32>(),
             ) {
+                let target_of = |irq: IrqNum| {
+                    let raw = irq.raw() as usize;
+                    IrqTarget { cpu: CpuId::new(raw / VECTORS), vector: (raw % VECTORS) as u32 }
+                };
                 let target = IrqTarget { cpu: CpuId::new(cpu), vector };
                 prop_assert_eq!(target_of(irq_of(target)), target);
 

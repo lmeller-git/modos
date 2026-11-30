@@ -1,6 +1,7 @@
 //! I/O APIC management.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroUsize;
 
 use irq_interfaces::{
     IrqError,
@@ -8,7 +9,7 @@ use irq_interfaces::{
     IrqTarget,
     Polarity,
     TriggerMode,
-    x86::{IoApicInfo, IsaOverride},
+    x86::{IoApicInfo, IsaIrq, IsaOverride},
 };
 use kernel_acpi::{InterruptConfig, MapMmioFn};
 use kernel_types::cpu::CpuId;
@@ -16,7 +17,7 @@ use spin::{Mutex, Once};
 use x2apic::ioapic::{IoApic, IrqFlags, IrqMode, RedirectionTableEntry};
 use x86_64::instructions::interrupts;
 
-const IOAPIC_MMIO_LEN: usize = 0x1000;
+const IOAPIC_MMIO_LEN: NonZeroUsize = NonZeroUsize::new(0x1000).unwrap();
 /// The architectural spurious vector. Firmware may leave pins unmasked, so park them on a
 /// harmless vector until a driver claims the GSI.
 const PARKING_VECTOR: u8 = 0xFF;
@@ -55,7 +56,35 @@ pub(crate) struct IoApicManager {
     /// GSIs firmware reserved for NMI delivery. Line uniqueness among drivers is the `irq` core's
     /// job, but only the platform knows these.
     reserved: Vec<u32>,
-    cpu_apic_ids: Vec<(CpuId, u32)>,
+    /// Destination of each cpu, by logical id; `None` if the I/O APIC cannot address it.
+    dests: Box<[Option<XApicDest>]>,
+}
+
+/// An xAPIC destination id: 8 bits wide, excluding the `0xFF` broadcast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct XApicDest(u8);
+
+impl XApicDest {
+    fn new(apic_id: u32) -> Option<Self> {
+        u8::try_from(apic_id)
+            .ok()
+            .filter(|&id| id != 0xFF)
+            .map(Self)
+    }
+}
+
+/// The destination of every cpu in `cpus`, indexed by logical id.
+fn xapic_dests(cpus: &[(CpuId, u32)]) -> Box<[Option<XApicDest>]> {
+    let len = cpus
+        .iter()
+        .map(|(cpu, _)| cpu.value() + 1)
+        .max()
+        .unwrap_or(0);
+    let mut dests = vec![None; len];
+    for &(cpu, apic_id) in cpus {
+        dests[cpu.value()] = XApicDest::new(apic_id);
+    }
+    dests.into()
 }
 
 /// A masked entry on the harmless parking vector.
@@ -72,8 +101,8 @@ fn resolve_gsi(ranges: impl Iterator<Item = (u32, u8)>, gsi: u32) -> Result<(usi
     ranges
         .enumerate()
         .find_map(|(index, (base, max_entry))| {
-            let pin = gsi.checked_sub(base)?;
-            (pin <= u32::from(max_entry)).then_some((index, pin as u8))
+            let pin = u8::try_from(gsi.checked_sub(base)?).ok()?;
+            (pin <= max_entry).then_some((index, pin))
         })
         .ok_or(IrqError::NoController)
 }
@@ -114,7 +143,7 @@ impl IoApicManager {
             .iter()
             .map(|info| unsafe {
                 let virt = map_mmio(info.phys, IOAPIC_MMIO_LEN);
-                let mut ioapic = IoApic::new(virt);
+                let mut ioapic = IoApic::new(virt.as_usize() as u64);
                 let max_entry = ioapic.max_table_entry();
 
                 // Firmware may have left pins unmasked: park every entry masked on a harmless vector.
@@ -134,19 +163,19 @@ impl IoApicManager {
             ioapics: Mutex::new(ioapics),
             overrides: config.overrides.clone(),
             reserved: config.nmi_sources.iter().map(|n| n.line.hwirq).collect(),
-            cpu_apic_ids: cpus.to_vec(),
+            dests: xapic_dests(cpus),
         }
     }
 
     /// Resolve a legacy ISA IRQ, honouring MADT interrupt source overrides
     /// (default: identity-mapped GSI, edge triggered, active high).
-    pub(crate) fn isa_irq_line(&self, isa_irq: u8) -> IrqSpec {
+    pub(crate) fn isa_irq_line(&self, isa_irq: IsaIrq) -> IrqSpec {
         self.overrides
             .iter()
-            .find(|o| o.isa_irq == isa_irq)
+            .find(|o| o.isa_irq == isa_irq.get())
             .map_or_else(
                 || IrqSpec {
-                    hwirq: u32::from(isa_irq),
+                    hwirq: u32::from(isa_irq.get()),
                     trigger: TriggerMode::Edge,
                     polarity: Polarity::ActiveHigh,
                 },
@@ -155,80 +184,115 @@ impl IoApicManager {
     }
 
     /// Program `spec`'s redirection entry for `target`, leaving it masked.
-    pub(crate) fn route(&self, spec: IrqSpec, target: IrqTarget) -> Result<(), IrqError> {
+    pub(crate) fn route(
+        &'static self,
+        spec: IrqSpec,
+        target: IrqTarget,
+    ) -> Result<IoApicLine, IrqError> {
+        let (vector, dest) = self.parse_request(spec, target)?;
+        let (ioapic, pin) = self.program_gsi(spec, IrqMode::Fixed, Some(vector), dest, true)?;
+        Ok(IoApicLine {
+            manager: self,
+            ioapic,
+            pin,
+        })
+    }
+
+    /// The vector and destination to program for a driver's request.
+    fn parse_request(&self, spec: IrqSpec, target: IrqTarget) -> Result<(u8, XApicDest), IrqError> {
         if self.reserved.contains(&spec.hwirq) {
             return Err(IrqError::AlreadyClaimed);
         }
         let vector = u8::try_from(target.vector).map_err(|_| IrqError::InvalidTarget)?;
-        let dest_apic_id = self.apic_id_for(target.cpu)?;
-        self.program_gsi(spec, IrqMode::Fixed, Some(vector), dest_apic_id, true)
+        let dest = self
+            .dests
+            .get(target.cpu.value())
+            .copied()
+            .flatten()
+            .ok_or(IrqError::InvalidTarget)?;
+        Ok((vector, dest))
     }
 
     fn route_nmi(&self, line: IrqSpec, dest_apic_id: u32) -> Result<(), IrqError> {
-        self.program_gsi(line, IrqMode::NonMaskable, None, dest_apic_id, false)
+        let dest = XApicDest::new(dest_apic_id).ok_or(IrqError::InvalidTarget)?;
+        self.program_gsi(line, IrqMode::NonMaskable, None, dest, false)
+            .map(drop)
     }
 
-    pub(crate) fn set_masked(&self, spec: IrqSpec, masked: bool) {
-        let res = self.with_gsi(spec.hwirq, |ioapic, pin| unsafe {
-            if masked {
-                ioapic.disable_irq(pin);
-            } else {
-                ioapic.enable_irq(pin);
-            }
-        });
-        debug_assert!(res.is_ok(), "masking a line no I/O APIC covers");
-    }
-
-    /// Masks the line and points it back at the parking vector.
-    pub(crate) fn park(&self, spec: IrqSpec) {
-        let res = self.with_gsi(spec.hwirq, |ioapic, pin| unsafe {
-            ioapic.set_table_entry(pin, parked());
-        });
-        debug_assert!(res.is_ok(), "parking a line no I/O APIC covers");
-    }
-
-    fn apic_id_for(&self, cpu: CpuId) -> Result<u32, IrqError> {
-        self.cpu_apic_ids
-            .iter()
-            .find(|(id, _)| *id == cpu)
-            .map(|(_, apic_id)| *apic_id)
-            .ok_or(IrqError::InvalidTarget)
-    }
-
-    /// Runs `f` on the I/O APIC covering `gsi`, with interrupts disabled.
+    /// Runs `f` on pin `pin` of I/O APIC `index`, with interrupts disabled.
     ///
     /// The mask path runs from interrupt context, so the list lock must never be held while a
     /// core can take an interrupt.
-    fn with_gsi<R>(&self, gsi: u32, f: impl FnOnce(&mut IoApic, u8) -> R) -> Result<R, IrqError> {
-        interrupts::without_interrupts(|| {
-            let mut list = self.ioapics.lock();
-            let (index, pin) =
-                resolve_gsi(list.iter().map(|io| (io.info.gsi_base, io.max_entry)), gsi)?;
-            Ok(f(&mut list[index].ioapic, pin))
-        })
+    fn with_pin<R>(&self, index: usize, pin: u8, f: impl FnOnce(&mut IoApic, u8) -> R) -> R {
+        interrupts::without_interrupts(|| f(&mut self.ioapics.lock()[index].ioapic, pin))
     }
 
+    /// Programs the entry covering `line` and returns its I/O APIC index and pin.
     fn program_gsi(
         &self,
         line: IrqSpec,
         mode: IrqMode,
         vector: Option<u8>,
-        dest_apic_id: u32,
+        dest: XApicDest,
         masked: bool,
-    ) -> Result<(), IrqError> {
-        let dest = u8::try_from(dest_apic_id)
-            .ok()
-            .filter(|&d| d != 0xFF)
-            .ok_or(IrqError::InvalidTarget)?;
+    ) -> Result<(usize, u8), IrqError> {
+        let entry = build_entry(line, mode, vector, dest.0);
 
-        let entry = build_entry(line, mode, vector, dest);
-
-        self.with_gsi(line.hwirq, |ioapic, pin| unsafe {
-            ioapic.set_table_entry(pin, entry);
-            if !masked {
-                ioapic.enable_irq(pin);
+        // Interrupts off for the same reason as in `with_pin`.
+        interrupts::without_interrupts(|| {
+            let mut list = self.ioapics.lock();
+            let (index, pin) = resolve_gsi(
+                list.iter().map(|io| (io.info.gsi_base, io.max_entry)),
+                line.hwirq,
+            )?;
+            let ioapic = &mut list[index].ioapic;
+            unsafe {
+                ioapic.set_table_entry(pin, entry);
+                if !masked {
+                    ioapic.enable_irq(pin);
+                }
             }
+            Ok((index, pin))
         })
+    }
+}
+
+/// A line [`IoApicManager::route`] programmed: its I/O APIC and pin.
+#[derive(Clone, Copy)]
+pub struct IoApicLine {
+    manager: &'static IoApicManager,
+    /// Index into the manager's list, which never shrinks.
+    ioapic: usize,
+    pin: u8,
+}
+
+impl IoApicLine {
+    pub(crate) fn set_masked(self, masked: bool) {
+        self.manager
+            .with_pin(self.ioapic, self.pin, |ioapic, pin| unsafe {
+                if masked {
+                    ioapic.disable_irq(pin);
+                } else {
+                    ioapic.enable_irq(pin);
+                }
+            });
+    }
+
+    /// Masks the line and points it back at the parking vector.
+    pub(crate) fn park(self) {
+        self.manager
+            .with_pin(self.ioapic, self.pin, |ioapic, pin| unsafe {
+                ioapic.set_table_entry(pin, parked());
+            });
+    }
+}
+
+impl core::fmt::Debug for IoApicLine {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("IoApicLine")
+            .field("ioapic", &self.ioapic)
+            .field("pin", &self.pin)
+            .finish()
     }
 }
 
@@ -266,10 +330,12 @@ mod tests {
             ioapics: Mutex::new(Vec::new()),
             overrides,
             reserved,
-            cpu_apic_ids: cpus
-                .iter()
-                .map(|&(id, apic)| (CpuId::new(id), apic))
-                .collect(),
+            dests: xapic_dests(
+                &cpus
+                    .iter()
+                    .map(|&(id, apic)| (CpuId::new(id), apic))
+                    .collect::<Vec<_>>(),
+            ),
         }
     }
 
@@ -365,7 +431,11 @@ mod tests {
                 (line(1), target(3, 0x30), IrqError::InvalidTarget),
             ];
             for (spec, target, error) in cases {
-                assert_eq!(m.route(spec, target), Err(error), "{spec:?} {target:?}");
+                assert_eq!(
+                    m.parse_request(spec, target).err(),
+                    Some(error),
+                    "{spec:?} {target:?}"
+                );
             }
         }
 
@@ -377,7 +447,7 @@ mod tests {
             #[test]
             fn isa_irq_line(
                 overrides in prop::collection::btree_map(0..16u8, spec(), 0..5),
-                irq in 0..20u8,
+                irq in 0..16u8,
             ) {
                 let expected = overrides.get(&irq).copied().unwrap_or(IrqSpec {
                     hwirq: u32::from(irq),
@@ -388,7 +458,8 @@ mod tests {
                     .into_iter()
                     .map(|(isa_irq, line)| IsaOverride { isa_irq, line })
                     .collect();
-                prop_assert_eq!(manager(overrides, Vec::new(), &[]).isa_irq_line(irq), expected);
+                let line = manager(overrides, Vec::new(), &[]).isa_irq_line(IsaIrq::new(irq).unwrap());
+                prop_assert_eq!(line, expected);
             }
         }
     }

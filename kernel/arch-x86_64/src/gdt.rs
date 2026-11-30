@@ -23,7 +23,11 @@ const _: () = {
 
 /// Maps IST stack `slot` of core `core_id` and returns its top.
 fn build_ist_stack(core_id: usize, slot: u16) -> VirtAddr {
-    IST_STACKS.map(core_id * IST_STACKS_PER_CORE + usize::from(slot))
+    VirtAddr::from_ptr(
+        IST_STACKS
+            .map(core_id * IST_STACKS_PER_CORE + usize::from(slot))
+            .as_ptr(),
+    )
 }
 
 pub(crate) fn build_tss(core_id: usize) -> TaskStateSegment {
