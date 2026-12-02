@@ -11,10 +11,6 @@ pub enum Event {
     Start(usize),
     Pass(usize),
     Fail(usize),
-    /// The whole requested range ran.
-    Done,
-    /// The runner could not start; the preceding output says why.
-    Abort,
 }
 
 impl fmt::Display for Event {
@@ -23,8 +19,6 @@ impl fmt::Display for Event {
             Self::Start(i) => write!(f, "{PREFIX}start {i}"),
             Self::Pass(i) => write!(f, "{PREFIX}pass {i}"),
             Self::Fail(i) => write!(f, "{PREFIX}fail {i}"),
-            Self::Done => write!(f, "{PREFIX}done"),
-            Self::Abort => write!(f, "{PREFIX}abort"),
         }
     }
 }
@@ -34,17 +28,16 @@ impl Event {
     pub fn parse(line: &str) -> Option<Self> {
         let (_, rest) = line.split_once(PREFIX)?;
         let mut words = rest.split_ascii_whitespace();
-        let kind = words.next()?;
-        let index = words.next().map(str::parse::<usize>);
-        let event = match (kind, index) {
-            ("start", Some(Ok(i))) => Self::Start(i),
-            ("pass", Some(Ok(i))) => Self::Pass(i),
-            ("fail", Some(Ok(i))) => Self::Fail(i),
-            ("done", None) => Self::Done,
-            ("abort", None) => Self::Abort,
-            _ => return None,
-        };
-        words.next().is_none().then_some(event)
+        let (kind, index) = (words.next()?, words.next()?.parse().ok()?);
+        if words.next().is_some() {
+            return None;
+        }
+        match kind {
+            "start" => Some(Self::Start(index)),
+            "pass" => Some(Self::Pass(index)),
+            "fail" => Some(Self::Fail(index)),
+            _ => None,
+        }
     }
 }
 
@@ -62,8 +55,6 @@ mod tests {
             any::<usize>().prop_map(Event::Start),
             any::<usize>().prop_map(Event::Pass),
             any::<usize>().prop_map(Event::Fail),
-            Just(Event::Done),
-            Just(Event::Abort),
         ]
     }
 
@@ -92,6 +83,7 @@ mod tests {
                 "@@ktest",
                 "@@ktest start",
                 "@@ktest start x",
+                "@@ktest done",
                 "@@ktest done 1",
             ] {
                 assert_eq!(Event::parse(line), None, "{line}");

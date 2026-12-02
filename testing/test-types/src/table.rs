@@ -4,7 +4,7 @@ use core::fmt;
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, little_endian::U64};
 
-use crate::{Flags, Header, TestConfig};
+use crate::{Header, TestConfig};
 
 /// [`crate::TestDescriptor`] as the kernel lays it out, with pointers as plain addresses.
 #[repr(C)]
@@ -76,67 +76,23 @@ impl fmt::Display for TableError {
     }
 }
 
-/// A descriptor sets flag bits this version does not know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EntryError {
-    pub index: usize,
-    pub bits: u8,
-}
+impl core::error::Error for TableError {}
 
-impl fmt::Display for EntryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "test {}: unknown flag bits {:#04x}",
-            self.index, self.bits
-        )
+/// The descriptors of a test section whose header matches this version.
+pub fn parse(section: &[u8]) -> Result<&[RawDescriptor], TableError> {
+    let length_err = TableError::Length(section.len());
+
+    let (header, rest) = Header::ref_from_prefix(section).map_err(|_| length_err)?;
+    if header.magic != crate::MAGIC {
+        return Err(TableError::Magic(header.magic));
     }
-}
-
-/// The descriptors of a test section whose header matched.
-#[derive(Clone, Copy, Debug)]
-pub struct Table<'a> {
-    entries: &'a [RawDescriptor],
-}
-
-impl<'a> Table<'a> {
-    pub fn parse(section: &'a [u8]) -> Result<Self, TableError> {
-        let length_err = TableError::Length(section.len());
-
-        let (header, rest) = Header::ref_from_prefix(section).map_err(|_| length_err)?;
-        if header.magic != crate::MAGIC {
-            return Err(TableError::Magic(header.magic));
-        }
-        if header.version.get() != crate::VERSION {
-            return Err(TableError::Version(header.version.get()));
-        }
-        if usize::try_from(header.descriptor_size.get()) != Ok(STRIDE) {
-            return Err(TableError::DescriptorSize(header.descriptor_size.get()));
-        }
-        let entries = <[RawDescriptor]>::ref_from_bytes(rest).map_err(|_| length_err)?;
-        Ok(Self { entries })
+    if header.version.get() != crate::VERSION {
+        return Err(TableError::Version(header.version.get()));
     }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    if usize::try_from(header.descriptor_size.get()) != Ok(STRIDE) {
+        return Err(TableError::DescriptorSize(header.descriptor_size.get()));
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn entries(&self) -> impl Iterator<Item = Result<&'a RawDescriptor, EntryError>> + use<'a> {
-        self.entries.iter().enumerate().map(|(index, raw)| {
-            let unknown = raw.config.flags.bits() & !Flags::all().bits();
-            if unknown != 0 {
-                return Err(EntryError {
-                    index,
-                    bits: unknown,
-                });
-            }
-            Ok(raw)
-        })
-    }
+    <[RawDescriptor]>::ref_from_bytes(rest).map_err(|_| length_err)
 }
 
 #[cfg(test)]
@@ -148,6 +104,7 @@ mod tests {
     use test_host::config;
 
     use super::*;
+    use crate::Flags;
 
     const HEADER: usize = size_of::<Header>();
 
@@ -195,7 +152,7 @@ mod tests {
 
             /// The harness reads straight out of the ELF file buffer, at any alignment.
             #[test]
-            fn parse(
+            fn valid(
                 offset in 0usize..8,
                 descriptors in proptest::collection::vec(
                     (any::<u64>(), any::<u64>(), test_config())
@@ -204,10 +161,7 @@ mod tests {
                 ),
             ) {
                 let bytes = section(offset, Header::CURRENT, &descriptors);
-                let table = Table::parse(&bytes[offset..]).expect("valid table");
-                prop_assert_eq!(table.len(), descriptors.len());
-                let entries: Vec<_> = table.entries().collect::<Result<_, _>>().expect("valid entries");
-                prop_assert_eq!(entries, descriptors.iter().collect::<Vec<_>>());
+                prop_assert_eq!(parse(&bytes[offset..]), Ok(&descriptors[..]));
             }
         }
 
@@ -218,16 +172,16 @@ mod tests {
             let with = |header: Header| section(0, header, &one);
 
             assert_eq!(
-                Table::parse(&good[..HEADER - 1]).err(),
+                parse(&good[..HEADER - 1]).err(),
                 Some(TableError::Length(HEADER - 1))
             );
             assert_eq!(
-                Table::parse(&good[..good.len() - 1]).err(),
+                parse(&good[..good.len() - 1]).err(),
                 Some(TableError::Length(good.len() - 1))
             );
             let magic = *b"MODOSTSX";
             assert_eq!(
-                Table::parse(&with(Header {
+                parse(&with(Header {
                     magic,
                     ..Header::CURRENT
                 }))
@@ -236,7 +190,7 @@ mod tests {
             );
             let version = crate::VERSION + 1;
             assert_eq!(
-                Table::parse(&with(Header {
+                parse(&with(Header {
                     version: version.into(),
                     ..Header::CURRENT
                 }))
@@ -245,23 +199,12 @@ mod tests {
             );
             let size = 8;
             assert_eq!(
-                Table::parse(&with(Header {
+                parse(&with(Header {
                     descriptor_size: size.into(),
                     ..Header::CURRENT
                 }))
                 .err(),
                 Some(TableError::DescriptorSize(size))
-            );
-
-            let flags = TestConfig::new().with_flags(Flags::from_bits_retain(0x88));
-            let bytes = section(0, Header::CURRENT, &[descriptor(0, 1, flags)]);
-            let table = Table::parse(&bytes).expect("header is fine");
-            assert_eq!(
-                table.entries().next(),
-                Some(Err(EntryError {
-                    index: 0,
-                    bits: 0x80
-                }))
             );
         }
     }

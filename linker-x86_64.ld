@@ -51,10 +51,10 @@ SECTIONS
         __eh_frame_end = .;
     } :rodata
 
-    /* Kernel test table: the header, then the descriptors (see testing/test-types). */
+    /* Kernel test table: the header, then the descriptors the symbols bound (see testing/test-types). */
     .kernel_tests : {
-        __kernel_tests_start = .;
         KEEP(*(.kernel_tests.header))
+        __kernel_tests_start = .;
         KEEP(*(.kernel_tests.entries))
         __kernel_tests_end = .;
     } :rodata

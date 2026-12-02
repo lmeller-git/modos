@@ -11,12 +11,10 @@ extern crate std;
 
 use core::{
     fmt,
-    hint::black_box,
     ops::Range,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use boot::cmdline::Cmdline;
 use early_log::early_println;
 use test_types::{Flags, Header, RUN_KEY, TestDescriptor, report::Event};
 
@@ -54,21 +52,19 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Without [`RUN_KEY`], runs the whole table.
-    pub fn from_cmdline(cmdline: Option<Cmdline<'_>>) -> Result<Self, PlanError> {
+    /// `run` is the value of [`RUN_KEY`]. Runs the whole table if `None`.
+    pub fn parse(run: Option<&str>) -> Result<Self, PlanError> {
         let len = table().len();
-        let range = match cmdline.and_then(|cmdline| cmdline.value(RUN_KEY)) {
+        let range = match run {
             Some(value) => parse_range(value, len)?,
             None => 0..len,
         };
         Ok(Self { range })
     }
 
-    /// Runs the planned tests in order. Returns whether all passed.
-    pub fn run(&self) -> bool {
+    /// Runs the planned tests in order, until one panics.
+    pub fn run(&self) {
         let tests = table();
-        let mut passed = true;
-
         for index in self.range.clone() {
             let test = &tests[index];
 
@@ -80,39 +76,25 @@ impl Plan {
             if test.config().flags.contains(Flags::SHOULD_PANIC) {
                 early_println!("{} did not panic", test.name());
                 early_println!("{}", Event::Fail(index));
-                passed = false;
             } else {
                 early_println!("{}", Event::Pass(index));
             }
         }
-
-        early_println!("{}", Event::Done);
-        passed
     }
 }
 
-/// Reports why no test can run.
-pub fn abort(reason: impl fmt::Display) {
-    early_println!("test runner: {reason}");
-    early_println!("{}", Event::Abort);
-}
-
-/// Reports a panic as the running tests result. `None` if no test was running.
-pub fn on_panic() -> Option<bool> {
+/// Reports a panic as the running test's result, if a test is running.
+pub fn on_panic() {
     let index = CURRENT.swap(IDLE, Ordering::SeqCst);
     if index == IDLE {
-        return None;
+        return;
     }
-
-    let passed = table()[index].config().flags.contains(Flags::SHOULD_PANIC);
-    let event = if passed {
+    let event = if table()[index].config().flags.contains(Flags::SHOULD_PANIC) {
         Event::Pass(index)
     } else {
         Event::Fail(index)
     };
-
     early_println!("{event}");
-    Some(passed)
 }
 
 fn parse_range(value: &str, len: usize) -> Result<Range<usize>, PlanError> {
@@ -131,24 +113,15 @@ fn table() -> &'static [TestDescriptor] {
         static __kernel_tests_start: u8;
         static __kernel_tests_end: u8;
     }
-    let start = &raw const __kernel_tests_start;
-    // Distinct statics are assumed to differ in address, so hide one side from the optimiser.
-    assert!(
-        black_box(start.addr()) == (&raw const HEADER).addr(),
-        "the test header does not sit at the start of .kernel_tests"
-    );
-
-    let first = start
-        .wrapping_add(size_of::<Header>())
-        .cast::<TestDescriptor>();
-    let bytes = (&raw const __kernel_tests_end).addr() - first.addr();
+    let start = (&raw const __kernel_tests_start).cast::<TestDescriptor>();
+    let bytes = (&raw const __kernel_tests_end).addr() - start.addr();
     assert!(bytes.is_multiple_of(size_of::<TestDescriptor>()));
 
-    // SAFETY: the linker script puts `HEADER` (checked above) and then only the
-    // `.kernel_tests.entries` statics, each a `TestDescriptor`, between the two symbols. They
-    // are contiguous because the header and descriptor sizes are multiples of the descriptor
+    // SAFETY: the linker script puts only the `.kernel_tests.entries` statics, each a
+    // `TestDescriptor`, between the two symbols. They are contiguous and `start` is aligned
+    // because the descriptor size and the header before them are multiples of the descriptor
     // alignment, and they are immutable statics, so valid for `'static`.
-    unsafe { core::slice::from_raw_parts(first, bytes / size_of::<TestDescriptor>()) }
+    unsafe { core::slice::from_raw_parts(start, bytes / size_of::<TestDescriptor>()) }
 }
 
 #[cfg(test)]

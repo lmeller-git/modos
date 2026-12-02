@@ -3,8 +3,9 @@
 [target.x86_64-unknown-none]
 # An `RUSTFLAGS` variable replaces these entirely.
 rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-Tlinker-x86_64.ld"]
-# Installed by `make harness`. Runs the test table if the ELF has one, otherwise boots it once.
-runner = "target/tools/harness"
+# The host harness (testing/harness) runs the kernel test table; cargo rebuilds it when stale.
+# `make run` boots a plain kernel.
+runner = ["cargo", "run", "-q", "-p", "harness", "--"]
 
 [env]
 MODOS_LIMINE_EFI = { value = "limine/BOOTX64.EFI", relative = true }
@@ -13,11 +14,14 @@ MODOS_OVMF_VARS = { value = "ovmf/ovmf-vars-x86_64.fd", relative = true }
 
 [alias]
 # In-kernel tests: `cargo ktest [-- FILTER --exact --list ...]`; cargo hands the test image to
-# the runner. In sync with `KTEST_CARGO`
-# in GNUmakefile. The cfg goes through target rustflags, since cargo resolves the kernel's
-# `cfg(kernel_test)` dependencies with those, not with profile rustflags.
+# the runner. The cfg goes through target rustflags, since cargo resolves the kernel's
+# `cfg(kernel_test)` dependencies with those, not with profile rustflags. `kclippy` lints the
+# same build; keep the two in sync.
 ktest = [
   "test", "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none", "--profile", "kernel-test",
   "--config", "target.x86_64-unknown-none.rustflags = ['--cfg', 'kernel_test']",
-  "--config", "env.MODOS_EXPECT_TESTS = 'true'",
+]
+kclippy = [
+  "clippy", "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none", "--profile", "kernel-test",
+  "--config", "target.x86_64-unknown-none.rustflags = ['--cfg', 'kernel_test']",
 ]

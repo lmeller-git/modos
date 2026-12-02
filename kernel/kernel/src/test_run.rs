@@ -10,21 +10,16 @@ use platform::{
     interface::power::{ExitCode, ShutdownCapability},
 };
 use spin::Once;
+use test_types::RUN_KEY;
 
 /// Global test execution plan for this boot.
 static PLAN: Once<Plan> = Once::new();
 
 /// Reads the plan before boot info is handed off.
 pub(crate) fn init(boot_info: &LateBootInfo) {
-    match Plan::from_cmdline(boot_info.cmdline) {
-        Ok(plan) => {
-            PLAN.call_once(|| plan);
-        }
-        Err(err) => {
-            kernel_tests::abort(err);
-            TargetPlatform::shutdown(ExitCode::Failure)
-        }
-    }
+    let run = boot_info.cmdline.and_then(|cmdline| cmdline.value(RUN_KEY));
+    let plan = Plan::parse(run).unwrap_or_else(|err| panic!("{err}"));
+    PLAN.call_once(|| plan);
 }
 
 /// The BSP runs the tests, the other cores stay idle.
@@ -34,15 +29,10 @@ pub(crate) fn core_main() -> ! {
             spin_loop();
         }
     }
-    let plan = PLAN
-        .get()
-        .expect("test plan is prepared before core release");
-    let code = if plan.run() {
-        ExitCode::Success
-    } else {
-        ExitCode::Failure
-    };
-    TargetPlatform::shutdown(code)
+    PLAN.get()
+        .expect("test plan is prepared before core release")
+        .run();
+    TargetPlatform::shutdown(ExitCode::Success)
 }
 
 /// Checks the runner itself: results, panics and faults must reach the harness.

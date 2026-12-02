@@ -20,9 +20,9 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    /// The tests after `index`, which a fresh boot runs once the kernel stopped there.
-    pub(crate) fn after(&self, index: usize) -> Option<Self> {
-        let range = index + 1..self.range.end;
+    /// The tests from `next` on, which a fresh boot runs once the kernel stopped before them.
+    pub(crate) fn rest(&self, next: usize) -> Option<Self> {
+        let range = next..self.range.end;
         (!range.is_empty()).then_some(Self {
             range,
             machine: self.machine,
@@ -135,20 +135,20 @@ mod tests {
         use super::*;
 
         #[test]
-        fn after() {
+        fn rest() {
             let batch = Batch {
                 range: 2..5,
                 machine: DEFAULT,
             };
             assert_eq!(
-                batch.after(2),
+                batch.rest(3),
                 Some(Batch {
                     range: 3..5,
                     machine: DEFAULT
                 })
             );
-            assert_eq!(batch.after(3).map(|b| b.range), Some(4..5));
-            assert_eq!(batch.after(4), None);
+            assert_eq!(batch.rest(4).map(|b| b.range), Some(4..5));
+            assert_eq!(batch.rest(5), None);
         }
     }
 }

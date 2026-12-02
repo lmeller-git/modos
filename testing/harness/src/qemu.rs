@@ -1,5 +1,4 @@
-//! Boots the kernel in QEMU: test batches, whose serial output feeds a [`Session`], or one
-//! plain interactive boot.
+//! Boots test batches in QEMU and feeds their serial output to a [`Session`].
 
 use core::time::Duration;
 use std::{
@@ -27,9 +26,7 @@ use crate::{
 pub(crate) struct Config {
     pub(crate) qemu: PathBuf,
     pub(crate) ovmf_code: PathBuf,
-    pub(crate) memory: String,
-    /// Cpus of a plain boot.
-    pub(crate) cpus: u16,
+    /// After the defaults, so they override e.g. `-m`.
     pub(crate) extra_args: Vec<String>,
     pub(crate) test_timeout: Duration,
     pub(crate) boot_timeout: Duration,
@@ -74,15 +71,15 @@ impl BootDir {
         )?)
     }
 
-    /// QEMU booting this directory; `extra_args` come before the user's.
-    fn command(&self, config: &Config, cpus: u16, extra_args: &str) -> Command {
+    /// Headless QEMU booting this directory.
+    fn command(&self, config: &Config, cpus: u16) -> Command {
         let vars = self.dir.path().join("ovmf-vars.fd");
         let args = [
-            "-M q35 -no-reboot -serial stdio -nic none".into(),
+            "-M q35 -m 1G -no-reboot -serial stdio -nic none -display none".into(),
             "-device isa-debug-exit,iobase=0xf4,iosize=0x04".into(),
             // Without a boot index, OVMF may try PXE first and take a minute to give up.
             "-device virtio-blk-pci,drive=esp,bootindex=0".into(),
-            format!("-m {} -smp {cpus} {extra_args}", config.memory),
+            format!("-smp {cpus}"),
         ];
         // Paths may contain spaces, so they are never split.
         let drives = [
@@ -108,25 +105,12 @@ impl BootDir {
     }
 }
 
-/// QEMU's exit code when the kernel shuts down with `ExitCode::Success`.
-pub(crate) const SUCCESS: i32 = 33;
-
-/// Boots once with the terminal attached; returns QEMU's exit code.
-pub(crate) fn boot(config: &Config, dir: &BootDir) -> Result<Option<i32>> {
-    dir.write_config("")?;
-    let status = dir
-        .command(config, config.cpus, "")
-        .status()
-        .with_context(|| format!("starting {}", config.qemu.display()))?;
-    Ok(status.code())
-}
-
-/// Boots `batch` headless and collects its results.
+/// Boots `batch` and collects its results.
 pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch) -> Result<Report> {
     let range = &batch.range;
     dir.write_config(&format!("{}={}..{}", RUN_KEY, range.start, range.end))?;
     let mut child = dir
-        .command(config, batch.machine.cpus, "-display none")
+        .command(config, batch.machine.cpus)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -134,7 +118,7 @@ pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch)
         .with_context(|| format!("starting {}", config.qemu.display()))?;
     let lines = lines(&mut child);
 
-    let mut session = Session::new(batch.clone());
+    let mut session = Session::new(tests, batch.clone());
     let mut deadline = Instant::now() + config.boot_timeout;
     let mut running = None;
     let end = loop {

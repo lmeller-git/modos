@@ -451,7 +451,6 @@ dependencies = [
 name = "kernel-tests"
 version = "0.1.0"
 dependencies = [
- "boot",
  "early-log",
  "proptest",
  "test-host",

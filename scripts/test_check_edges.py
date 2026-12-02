@@ -14,7 +14,7 @@ class Violations(unittest.TestCase):
             "core_local": {"arch-x86_64-primitives"},
             "platform": {"platform-interfaces", "platform-pc-x86_64"},
             "kernel": {"arch", "platform", "kernel-types", "kernel-tests", "test-types"},
-            "kernel-tests": {"boot", "early-log", "test-types"},
+            "kernel-tests": {"early-log", "test-types"},
             "test-types": {"test-gen"},
             "harness": {"test-types"},
         }
