@@ -52,14 +52,26 @@ mod tests {
     use test_types::kernel_test;
 
     #[kernel_test]
-    fn heap() {
+    fn heap_basic() {
         let values: Vec<u64> = (0..4096).collect();
         assert_eq!(values.iter().sum::<u64>(), 4095 * 4096 / 2);
     }
 
     #[kernel_test(should_panic)]
-    fn panic_passes() {
+    fn panics() {
         panic!("expected");
+    }
+
+    static X: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    #[kernel_test(clean)]
+    fn clean1() {
+        assert!(!X.swap(true, core::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[kernel_test(clean)]
+    fn clean2() {
+        assert!(!X.swap(true, core::sync::atomic::Ordering::Relaxed));
     }
 
     #[kernel_test(should_panic)]

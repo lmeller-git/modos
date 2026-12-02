@@ -4,9 +4,7 @@
 extern crate alloc;
 
 use alloc::string::String;
-#[cfg(not(test))]
-use core::panic::PanicInfo;
-use core::{hint::spin_loop, str::FromStr};
+use core::{hint::spin_loop, panic::PanicInfo, str::FromStr};
 
 use arch::interface::{
     cpu::{CpuDataCapability, SmpCapability},
@@ -81,7 +79,6 @@ fn core_main() -> ! {
     TargetPlatform::shutdown(ExitCode::Success)
 }
 
-#[cfg(not(test))]
 #[panic_handler]
 fn kernel_panic(info: &PanicInfo<'_>) -> ! {
     early_println!("Panic: {:?}", info);

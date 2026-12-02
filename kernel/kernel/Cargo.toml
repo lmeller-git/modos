@@ -12,7 +12,7 @@ description.workspace = true
 
 [[bin]]
 name = "kernel"
-test = false
+harness = false
 
 [dependencies]
 kernel-types = { path = "../kernel-types" }

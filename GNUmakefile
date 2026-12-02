@@ -21,6 +21,10 @@ LIMINE_BRANCH    ?= v11.x-binary
 # Set KVM=1 for anything performance related
 KVM ?=
 
+# In-kernel tests: harness arguments (e.g. a name filter, --exact, -v) and extra QEMU flags.
+KTEST_ARGS      ?=
+KTEST_QEMUFLAGS ?= -cpu max
+
 # Set host test pkgs to run only those
 HOST_TEST_PKGS ?=
 # by default all pkgs are tested
@@ -41,13 +45,11 @@ KERNEL_PKG    ?= kernel
 KERNEL_BIN    ?= kernel
 KERNEL_TARGET ?= x86_64-unknown-none
 
-KERNEL_RUSTFLAGS ?= -C relocation-model=static -C link-arg=-Tlinker-x86_64.ld
 
 PROFILE_DIR := $(if $(filter dev,$(RUST_PROFILE)),debug,$(RUST_PROFILE))
 KERNEL_ELF  := $(CARGO_TARGET_DIR)/$(KERNEL_TARGET)/$(PROFILE_DIR)/$(KERNEL_BIN)
 ISO         := $(IMAGE_NAME).iso
 
-KERNEL_ENV  := RUSTFLAGS="$(KERNEL_RUSTFLAGS)"
 KERNEL_ARGS := --target $(KERNEL_TARGET) --profile $(RUST_PROFILE) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
 
 # ---------------------------------------------------------------------------
@@ -66,7 +68,15 @@ OVMF_FALLBACK := nightly-20251203T012444Z
 
 ifneq ($(KVM),)
 override QEMUFLAGS += -enable-kvm -cpu host,+invtsc
+override KTEST_QEMUFLAGS += -enable-kvm -cpu host,+invtsc
 endif
+
+# The kernel test build, as the `ktest` alias in .cargo/config.toml (keep in sync).
+KTEST_CARGO := -p $(KERNEL_PKG) --bin $(KERNEL_BIN) --target $(KERNEL_TARGET) --profile kernel-test \
+	--config "target.$(KERNEL_TARGET).rustflags = ['--cfg', 'kernel_test']" \
+	--config "env.MODOS_EXPECT_TESTS = 'true'"
+# Cargo's runner for the kernel target; the path is fixed in .cargo/config.toml.
+HARNESS_BIN := target/tools/harness
 
 # ---------------------------------------------------------------------------
 # Targets
@@ -85,7 +95,8 @@ help:
 	@echo "  debug        Launch QEMU with GDB stub (-s -S)"
 	@echo "  test         Run all host unit tests and QEMU kernel tests"
 	@echo "  test-qemu    Run kernel tests inside QEMU (headless)"
-	@echo "  debug-test   Run QEMU kernel tests with GDB stub (-s -S)"
+	@echo "  harness      Build and install the kernel test runner (cargo's target runner)"
+	@echo "  debug-test   Run kernel tests with GDB stub (-s -S), no timeouts"
 	@echo "  test-host    Run host-side unit tests with cargo-nextest"
 	@echo "  clean        Remove cargo build directory and ISO artifacts"
 	@echo "  distclean    Remove build directory and downloaded limine/ovmf files"
@@ -103,6 +114,8 @@ help:
 	@echo "  QEMUFLAGS         Custom flags passed to qemu-system-x86_64"
 	@echo "  QEMU_WRAPPER      Wrapper script for QEMU (default: ./scripts/run_qemu.sh)"
 	@echo "  LIMINE_BRANCH     Limine repository branch (default: v11.x-binary)"
+	@echo "  KTEST_ARGS        Kernel test harness args, e.g. a name filter or --exact, -v, --list"
+	@echo "  KTEST_QEMUFLAGS   Extra QEMU flags for kernel tests (default: -cpu max)"
 	@echo "  HOST_TEST_PKGS     Only host-test these packages (default: whole workspace)"
 	@echo "  HOST_TEST_EXCLUDE  Packages to skip in host tests (e.g. wasm apps)"
 
@@ -115,22 +128,24 @@ all: $(ISO)
 kernel: $(KERNEL_ELF)
 
 $(KERNEL_ELF): FORCE
-	$(KERNEL_ENV) cargo build -p $(KERNEL_PKG) $(KERNEL_ARGS)
+	cargo build -p $(KERNEL_PKG) $(KERNEL_ARGS)
 
 FORCE:
 
 # Type-check / lint everything in default-members for the kernel target.
 .PHONY: check
 check:
-	$(KERNEL_ENV) cargo check $(KERNEL_ARGS)
+	cargo check $(KERNEL_ARGS)
 
 .PHONY: clippy
 clippy:
-	$(KERNEL_ENV) cargo clippy $(KERNEL_ARGS)
+	cargo clippy $(KERNEL_ARGS)
+	cargo clippy $(KTEST_CARGO) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+	cargo clippy -p harness --all-targets --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
 
 .PHONY: doc
 doc:
-	$(KERNEL_ENV) cargo doc -p $(KERNEL_PKG) --no-deps $(KERNEL_ARGS)
+	cargo doc -p $(KERNEL_PKG) --no-deps $(KERNEL_ARGS)
 
 .PHONY: edges
 edges:
@@ -139,7 +154,7 @@ edges:
 
 .PHONY: hack
 hack:
-	$(KERNEL_ENV) cargo hack --feature-powerset check $(KERNEL_ARGS)
+	cargo hack --feature-powerset --workspace --exclude harness check $(KERNEL_ARGS)
 
 # UEFI-only bootable ISO.
 $(ISO): $(KERNEL_ELF) limine.conf $(LIMINE_DIR)/BOOTX64.EFI
@@ -184,20 +199,28 @@ run: $(ISO) $(OVMF_CODE) $(OVMF_VARS)
 debug:
 	$(MAKE) run QEMUFLAGS="$(QEMUFLAGS) -s -S"
 
-# In-kernel tests: build with the test_run feature into a separate target dir and
-# image so normal and test builds do not clobber each other.
-.PHONY: test-qemu
-test-qemu:
-	$(MAKE) run \
-		IMAGE_NAME=$(IMAGE_NAME)-test \
-		CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/test \
-		CARGO_FLAGS="$(CARGO_FLAGS) --features test_run" \
-		QEMUFLAGS="$(QEMUFLAGS) -display none"
+# In-kernel tests: the host harness (testing/harness) boots the test kernel once per batch.
+# Host harness, installed where .cargo/config.toml expects the runner.
+.PHONY: harness
+harness:
+	cargo build -p harness --release --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR)
+	install -D $(CARGO_TARGET_DIR)/$(HOST_TARGET)/release/harness $(HARNESS_BIN)
 
-# Test with debug flags for gdb
+# In-kernel tests: `cargo test` (as `cargo ktest`) builds the test kernel and hands it to the
+# harness, which boots it once per batch.
+KTEST_DEPS := harness $(LIMINE_DIR)/BOOTX64.EFI $(OVMF_CODE) $(OVMF_VARS)
+
+.PHONY: test-qemu
+test-qemu: $(KTEST_DEPS)
+	MODOS_QEMU_ARGS="$(KTEST_QEMUFLAGS)" \
+		cargo test $(KTEST_CARGO) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS) -- $(KTEST_ARGS)
+
+# One test with a GDB stub on localhost:1234: make debug-test KTEST_ARGS="--exact <name>"
 .PHONY: debug-test
-debug-test:
-	$(MAKE) test-qemu QEMUFLAGS="$(QEMUFLAGS) -s -S"
+debug-test: $(KTEST_DEPS)
+	MODOS_QEMU_ARGS="$(KTEST_QEMUFLAGS) -s -S" \
+		cargo test $(KTEST_CARGO) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS) -- \
+		-v --boot-timeout-ms 86400000 --timeout-ms 86400000 $(KTEST_ARGS)
 
 # Host-side unit tests (host target)
 .PHONY: test-host

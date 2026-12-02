@@ -38,6 +38,9 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 codegen-units = 1
 incremental = false
 
+[profile.kernel-test]
+inherits = "dev"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
