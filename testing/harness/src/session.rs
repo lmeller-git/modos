@@ -167,9 +167,6 @@ mod tests {
     use test_types::TestConfig;
 
     use super::*;
-    use crate::plan::Machine;
-
-    const MACHINE: Machine = Machine { cpus: 1 };
 
     /// Feeds `lines` to a boot of `range` of four tests; `should_panic` lists the flagged ones.
     fn run(range: Range<usize>, should_panic: &[usize], lines: &[&str], end: End) -> Report {
@@ -186,13 +183,7 @@ mod tests {
                 }
             })
             .collect();
-        let mut session = Session::new(
-            &tests,
-            Batch {
-                range,
-                machine: MACHINE,
-            },
-        );
+        let mut session = Session::new(&tests, Batch { range, cpus: 1 });
         for line in lines {
             session.line(line);
         }

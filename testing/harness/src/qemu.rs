@@ -110,7 +110,7 @@ pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch)
     let range = &batch.range;
     dir.write_config(&format!("{}={}..{}", RUN_KEY, range.start, range.end))?;
     let mut child = dir
-        .command(config, batch.machine.cpus)
+        .command(config, batch.cpus)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -166,28 +166,26 @@ fn stop(child: &mut Child, end: impl FnOnce(Option<i32>) -> End) -> Result<End> 
 /// Lines from stdout and stderr; disconnects once both close.
 fn lines(child: &mut Child) -> mpsc::Receiver<String> {
     let (tx, rx) = mpsc::channel();
-    let stdout = child
-        .stdout
-        .take()
-        .map(|s| Box::new(s) as Box<dyn Read + Send>);
-    let stderr = child
-        .stderr
-        .take()
-        .map(|s| Box::new(s) as Box<dyn Read + Send>);
-    for (stream, prefix) in [(stdout, ""), (stderr, "qemu: ")] {
-        let Some(stream) = stream else { continue };
-        let tx = tx.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
-                let line = String::from_utf8_lossy(&line);
-                if tx
-                    .send(format!("{prefix}{}", line.trim_end_matches('\r')))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-    }
+    forward(
+        child.stdout.take().expect("stdout is piped"),
+        "",
+        tx.clone(),
+    );
+    forward(child.stderr.take().expect("stderr is piped"), "qemu: ", tx);
     rx
+}
+
+/// Sends the lines of `stream`, after `prefix`, until either side closes.
+fn forward(stream: impl Read + Send + 'static, prefix: &'static str, tx: mpsc::Sender<String>) {
+    thread::spawn(move || {
+        for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line);
+            if tx
+                .send(format!("{prefix}{}", line.trim_end_matches('\r')))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
 }

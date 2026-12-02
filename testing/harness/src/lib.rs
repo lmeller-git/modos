@@ -12,7 +12,6 @@ use test_types::Flags;
 
 use crate::{
     elf::Test,
-    plan::Machine,
     qemu::{BootDir, Config},
     session::{Outcome, TestResult},
 };
@@ -120,8 +119,7 @@ fn run(args: Args) -> Result<ExitCode> {
 
 fn run_tests(args: &Args, config: &Config, dir: &BootDir, tests: &[Test]) -> Result<ExitCode> {
     let selected: Vec<bool> = tests.iter().map(|test| selects(args, test)).collect();
-    let mut queue: VecDeque<_> =
-        plan::batches(tests, &selected, Machine { cpus: args.cpus }).into();
+    let mut queue: VecDeque<_> = plan::batches(tests, &selected, args.cpus).into();
     let total = selected.iter().filter(|&&s| s).count();
     println!(
         "running {total} of {} kernel tests, {} boots planned",
@@ -132,6 +130,8 @@ fn run_tests(args: &Args, config: &Config, dir: &BootDir, tests: &[Test]) -> Res
     let mut failures = Vec::new();
     let mut passed = 0;
     let mut boots = 0;
+    // Stops the run, after the results so far are printed.
+    let mut boot_error = None;
     while let Some(batch) = queue.pop_front() {
         boots += 1;
         let report = qemu::run(config, dir, tests, &batch)?;
@@ -150,7 +150,8 @@ fn run_tests(args: &Args, config: &Config, dir: &BootDir, tests: &[Test]) -> Res
         }
         if let Some(error) = report.error {
             print_output("boot output", &report.boot_output);
-            anyhow::bail!("boot of tests {:?}: {error}", batch.range);
+            boot_error = Some(anyhow::anyhow!("boot of tests {:?}: {error}", batch.range));
+            break;
         }
         if let Some(rest) = report.rest {
             queue.push_front(rest);
@@ -163,8 +164,11 @@ fn run_tests(args: &Args, config: &Config, dir: &BootDir, tests: &[Test]) -> Res
     let failed = failures.len();
     println!(
         "\nkernel tests: {passed} passed; {failed} failed; {} not run; {boots} boots",
-        tests.len() - total
+        tests.len() - passed - failed
     );
+    if let Some(error) = boot_error {
+        return Err(error);
+    }
     Ok(if failed == 0 {
         ExitCode::SUCCESS
     } else {
