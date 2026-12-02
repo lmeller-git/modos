@@ -21,6 +21,8 @@ use platform::{
 
 #[cfg(target_arch = "x86_64")]
 mod i8042;
+#[cfg(kernel_test)]
+mod test_run;
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn _start() -> ! {
@@ -47,12 +49,19 @@ unsafe extern "C" fn _start() -> ! {
     #[cfg(target_arch = "x86_64")]
     i8042::init();
 
+    #[cfg(kernel_test)]
+    {
+        test_run::init(&late_info);
+        arch::TargetArch::core_release(init_once, late_info, test_run::core_main)
+    }
+    #[cfg(not(kernel_test))]
     arch::TargetArch::core_release(init_once, late_info, core_main)
 }
 
 #[core_local::core_local]
 static CORE_ID: CpuId = CpuId::new(0);
 
+#[cfg(not(kernel_test))]
 fn core_main() -> ! {
     let cpu = arch::TargetArch::my_cpu();
     early_println!("Hello from cpu {:?}", cpu);
@@ -76,6 +85,10 @@ fn core_main() -> ! {
 #[panic_handler]
 fn kernel_panic(info: &PanicInfo<'_>) -> ! {
     early_println!("Panic: {:?}", info);
+    #[cfg(kernel_test)]
+    if kernel_tests::on_panic() == Some(true) {
+        TargetPlatform::shutdown(ExitCode::Success)
+    }
     TargetPlatform::shutdown(ExitCode::Failure)
 }
 

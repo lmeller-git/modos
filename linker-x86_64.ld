@@ -51,6 +51,14 @@ SECTIONS
         __eh_frame_end = .;
     } :rodata
 
+    /* Kernel test table: the header, then the descriptors (see testing/test-types). */
+    .kernel_tests : {
+        __kernel_tests_start = .;
+        KEEP(*(.kernel_tests.header))
+        KEEP(*(.kernel_tests.entries))
+        __kernel_tests_end = .;
+    } :rodata
+
     . = ALIGN(64);
 
     __cpu_local_start = .;
@@ -72,14 +80,6 @@ SECTIONS
         KEEP(*(.requests_end_marker))
 
     } :data
-
-    /*TODO*/
-    /* .tests : { */
-        /* Testing */
-        /* __kernel_tests_start = .; */
-        /* KEEP(*(.tests)) */
-        /* __kernel_tests_end = .; */
-    /* } :data */
 
     /* NOTE: .bss needs to be the last thing mapped to :data, otherwise lots of */
     /* unnecessary zeros will be written to the binary. */

@@ -13,7 +13,10 @@ class Violations(unittest.TestCase):
             "kernel-types": set(),
             "core_local": {"arch-x86_64-primitives"},
             "platform": {"platform-interfaces", "platform-pc-x86_64"},
-            "kernel": {"arch", "platform", "kernel-types"},
+            "kernel": {"arch", "platform", "kernel-types", "kernel-tests", "test-types"},
+            "kernel-tests": {"boot", "early-log", "test-types"},
+            "test-types": {"test-gen"},
+            "harness": {"test-types"},
         }
         self.assertEqual(violations(edges), [])
 
@@ -38,6 +41,22 @@ class Violations(unittest.TestCase):
             "test only": (
                 {"irq": {"test-host"}},
                 ["irq depends on test-host, which may only be a dev-dependency"],
+            ),
+            "test runner": (
+                {"irq": {"kernel-tests"}},
+                ["irq depends on kernel-tests, only kernel may"],
+            ),
+            "host tool user": (
+                {"kernel": {"harness"}},
+                ["kernel depends on the host tool harness"],
+            ),
+            "host tool": (
+                {"harness": {"test-types", "boot"}},
+                ["host tool harness depends on kernel crate boot"],
+            ),
+            "test protocol": (
+                {"test-types": {"kernel-types"}},
+                ["test protocol crate test-types depends on kernel-types"],
             ),
             "facade": (
                 {"arch": {"arch-interfaces", "arch-x86_64", "irq"}},

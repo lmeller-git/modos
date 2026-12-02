@@ -27,5 +27,10 @@ irq = { path = "../irq" }
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 x86_64 = { workspace = true }
 
+[target.'cfg(kernel_test)'.dependencies]
+kernel-tests = { path = "../kernel-tests" }
+test-types = { path = "../../testing/test-types", features = ["macros"] }
+spin = { workspace = true }
+
 [lints]
 workspace = true
