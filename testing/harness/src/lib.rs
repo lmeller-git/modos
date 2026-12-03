@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use test_types::Flags;
+use ktest::Flags;
 
 use crate::{
     elf::Test,

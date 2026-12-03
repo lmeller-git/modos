@@ -13,7 +13,7 @@ use x86_64::{
     structures::paging::{Mapper, Page, PageSize, PageTableFlags, PhysFrame, Size4KiB},
 };
 
-use crate::{frame::get_frame_alloc, page::get_pagetable};
+use crate::{frame::GlobalFrameAlloc, page::get_pagetable};
 
 static NEXT_MMIO_VIRT: AtomicUsize = AtomicUsize::new(MMIO_START);
 
@@ -93,11 +93,17 @@ pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: NonZeroUsize) -> VirtAddr
         | PageTableFlags::NO_EXECUTE;
 
     let mut mapper = get_pagetable().lock();
-    let mut allocator = get_frame_alloc().lock();
     for i in 0..window.pages as u64 {
-        unsafe { mapper.map_to(start_page + i, start_frame + i, flags, &mut *allocator) }
-            .expect("the MMIO window is mapped only once per page")
-            .flush();
+        unsafe {
+            mapper.map_to(
+                start_page + i,
+                start_frame + i,
+                flags,
+                &mut GlobalFrameAlloc,
+            )
+        }
+        .expect("the MMIO window is mapped only once per page")
+        .flush();
     }
 
     VirtAddr::new(window.virt as u64)
@@ -164,5 +170,65 @@ mod tests {
             };
             prop_assert_eq!(super::plan_window(cursor, phys, len), expected);
         }
+    }
+}
+
+#[cfg(kernel_test)]
+mod ktests {
+    use core::num::NonZeroUsize;
+
+    use ktest::kernel_test;
+    use x86_64::{
+        PhysAddr,
+        VirtAddr,
+        instructions::interrupts::without_interrupts,
+        registers::model_specific::Msr,
+        structures::paging::{PageTableFlags, Translate, mapper::TranslateResult},
+    };
+
+    use super::map_no_cache;
+    use crate::page::get_pagetable;
+
+    /// The I/O APIC of QEMU's q35 machine; its registers are readable in every APIC mode.
+    const IOAPIC: u64 = 0xfec0_0000;
+    const IOWIN: u64 = 0x10;
+    const IOAPICVER: u32 = 1;
+    const IA32_PAT: u32 = 0x277;
+    const PAT_UNCACHEABLE: u64 = 0;
+
+    fn map(phys: u64) -> VirtAddr {
+        unsafe { map_no_cache(PhysAddr::new(phys), NonZeroUsize::new(4).expect("non-zero")) }
+    }
+
+    #[kernel_test]
+    fn uncached() {
+        let select = map(IOAPIC);
+        let window = map(IOAPIC + IOWIN);
+        assert_eq!(window.as_u64() % 0x1000, IOWIN, "the page offset is lost");
+
+        let TranslateResult::Mapped { flags, .. } = get_pagetable().lock().translate(select) else {
+            panic!("{select:?} is not mapped");
+        };
+        let wanted = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::NO_CACHE
+            | PageTableFlags::WRITE_THROUGH
+            | PageTableFlags::NO_EXECUTE;
+        assert!(flags.contains(wanted), "{flags:?}");
+        // PCD | PWT without the PAT bit selects PAT entry 3.
+        let pat = unsafe { Msr::new(IA32_PAT).read() };
+        assert_eq!((pat >> 24) & 0x7, PAT_UNCACHEABLE, "PAT {pat:#x}");
+
+        // Both mappings reach the device: select the version register and read it.
+        let version = without_interrupts(|| unsafe {
+            select.as_mut_ptr::<u32>().write_volatile(IOAPICVER);
+            window.as_ptr::<u32>().read_volatile()
+        });
+        assert_ne!(version, u32::MAX, "reads float");
+        assert!(
+            (0x11..=0x20).contains(&(version & 0xff)),
+            "version {version:#x}"
+        );
+        assert_ne!((version >> 16) & 0xff, 0, "no redirection entries");
     }
 }

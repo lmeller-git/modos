@@ -17,6 +17,8 @@ use platform::{
 #[cfg(target_arch = "x86_64")]
 mod i8042;
 #[cfg(kernel_test)]
+mod ktests;
+#[cfg(kernel_test)]
 mod test_run;
 #[cfg(kernel_test)]
 use test_run::core_main;

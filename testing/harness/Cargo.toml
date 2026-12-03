@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-test-types = { path = "../test-types" }
+ktest = { path = "../ktest" }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 tempfile = "3.27"

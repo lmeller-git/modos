@@ -22,6 +22,9 @@ mem-layout = { path = "../mem-layout" }
 arch-x86_64-primitives = { path = "../arch-x86_64-primitives" }
 core_local = { path = "../core_local" }
 
+[target.'cfg(kernel_test)'.dependencies]
+ktest = { path = "../../testing/ktest", features = ["macros"] }
+
 [dev-dependencies]
 proptest = { workspace = true }
 test-host = { path = "../test-host" }

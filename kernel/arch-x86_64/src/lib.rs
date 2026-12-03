@@ -49,10 +49,11 @@ use x86_64::{
         FrameAllocator,
         FrameDeallocator,
         Mapper,
+        Page,
         PageTableFlags,
         PhysFrame,
         Size4KiB,
-        mapper::MapperFlush,
+        mapper::{CleanUp, MapperFlush},
     },
 };
 
@@ -67,6 +68,8 @@ pub(crate) mod frame;
 mod gdt;
 mod idt;
 mod irq;
+#[cfg(kernel_test)]
+mod ktest_util;
 pub(crate) mod mmio;
 pub(crate) mod page;
 mod stack;
@@ -269,6 +272,8 @@ fn bsp_release(packet: &'static mut BSPReleaseData) -> ! {
 }
 
 fn core_startup_trampoline(arg: NonNull<()>) -> ! {
+    // SAFETY: the kernels tables map everything the bootloaders do.
+    unsafe { page::activate() };
     // SAFETY: `core_release` passes a leaked `CPUStartupData` that only this core uses.
     let my_packet = unsafe { arg.cast::<CPUStartupData>().as_mut() };
 
@@ -388,6 +393,16 @@ where
     }
 }
 
+impl<'a, T> FrameDeallocator<Size4KiB> for FrameAllocView<'a, T>
+where
+    T: arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
+{
+    unsafe fn deallocate_frame(&mut self, frame: PhysFrame<Size4KiB>) {
+        unsafe { self.0.deallocate(conv::from_x86_frame(frame)) }
+            .expect("page table frames come from the deallocator's allocator");
+    }
+}
+
 impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
     unsafe fn map_to(
         page: VirtMemoryFrame,
@@ -418,7 +433,7 @@ impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
                 page,
                 frame,
                 flags,
-                &mut X86FrameAllocView(&mut *frame::get_frame_alloc().lock()),
+                &mut X86FrameAllocView(&mut frame::GlobalFrameAlloc),
             )
         }
     }
@@ -427,13 +442,23 @@ impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
 impl MemUnmapperCapability<FRAME_4KIB_SIZE> for X86_64 {
     fn unmap(
         page: VirtMemoryFrame,
-        _frame_deallocator: &mut impl arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
+        frame_deallocator: &mut impl arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
     ) -> Result<(PhysMemoryFrame, Self::Flush), PageTableError> {
-        page::get_pagetable()
-            .lock()
-            .unmap(conv::to_x86_page(page))
-            .map(|(frame, flush)| (conv::from_x86_frame(frame), flush))
-            .map_err(|_| PageTableError::Simple(PageTableErrorKind::None))
+        let page = conv::to_x86_page(page);
+        let mut table = page::get_pagetable().lock();
+        let (frame, flush) = table
+            .unmap(page)
+            .map_err(|_| PageTableError::Simple(PageTableErrorKind::None))?;
+        // Frees the tables this left empty. The returned flush (`invlpg`) also drops the
+        // paging-structure cache entries for `page`.
+        // SAFETY: only this hierarchy references its tables, and the lock is held.
+        unsafe {
+            table.clean_up_addr_range(
+                Page::range_inclusive(page, page),
+                &mut FrameAllocView(frame_deallocator),
+            );
+        }
+        Ok((conv::from_x86_frame(frame), flush))
     }
 }
 
@@ -466,11 +491,11 @@ impl InterruptHandlerCapability for X86_64 {
 
 fn early_init(boot_info: &EarlyBootInfo<'_>) {
     let hhdm = boot_info.hhdm.expect("the bootloader provides an HHDM");
-    page::init_pagetable(hhdm);
     let memmap = boot_info
         .memmap
         .expect("the bootloader provides a memory map");
     frame::init_frame_alloc(&memmap, hhdm);
+    page::init_pagetable(hhdm, &mut frame::GlobalFrameAlloc);
     init_xmm();
 }
 
@@ -579,3 +604,74 @@ fn page_table_flags(flags: arch_interfaces::mm::PageFlags) -> PageTableFlags {
 // `PageFlags` uses the hardware bit layout, so the conversion keeps every bit.
 const _: () =
     assert!(PageTableFlags::from_bits(arch_interfaces::mm::PageFlags::all().bits()).is_some());
+
+#[cfg(kernel_test)]
+mod ktests {
+    use alloc::{collections::BTreeSet, vec::Vec};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use arch_interfaces::cpu::CpuDataCapability;
+    use core_local::CLSAtomic;
+    use kernel_types::cpu::CpuId;
+    use ktest::kernel_test;
+
+    use crate::{BOOTDATA, X86_64, apic};
+
+    const CPUS: usize = 3;
+    const TEMPLATE: usize = 0x5eed;
+
+    #[core_local::core_local(remote)]
+    static PROBE: CLSAtomic<AtomicUsize> = CLSAtomic::new(AtomicUsize::new(TEMPLATE));
+
+    #[kernel_test(cpus = 3)]
+    fn cpu_table() {
+        assert_eq!(X86_64::cpu_count().get(), CPUS);
+        assert!(X86_64::cpus().eq((0..CPUS).map(CpuId::new)));
+
+        let me = X86_64::my_cpu();
+        assert!(me.is_bsp);
+        assert_eq!(me.logical_id, CpuId::new(0));
+        assert_eq!(me.hw_id, apic::cpuid::initial_apic_id());
+
+        let cpus = &BOOTDATA
+            .get()
+            .and_then(|info| info.mp_info.as_ref())
+            .expect("an MP response")
+            .cpus;
+        assert_eq!(cpus.len(), CPUS);
+        assert_eq!(cpus.iter().filter(|cpu| cpu.is_bsp).count(), 1);
+        let hw_ids: BTreeSet<u32> = cpus.iter().map(|cpu| cpu.hw_id).collect();
+        assert_eq!(hw_ids.len(), CPUS);
+        assert!(
+            cpus.iter()
+                .enumerate()
+                .all(|(i, cpu)| cpu.logical_id == CpuId::new(i))
+        );
+    }
+
+    /// Every core has its own copy of the `.cpu_local` template, published to the others.
+    #[kernel_test(cpus = 3)]
+    fn core_local_blocks() {
+        let bases: Vec<*const ()> = X86_64::cpus()
+            .map(|cpu| X86_64::public_data_base_of(cpu).expect("every core published its block"))
+            .collect();
+        assert_eq!(bases.iter().collect::<BTreeSet<_>>().len(), CPUS);
+        assert_eq!(bases[0], X86_64::public_data_base());
+        assert_eq!(X86_64::public_data_base_of(CpuId::new(CPUS)), None);
+        assert!(PROBE.on(CpuId::new(CPUS)).is_none());
+
+        assert!(core::ptr::eq(
+            PROBE.local(),
+            PROBE.on(CpuId::new(0)).expect("online")
+        ));
+        PROBE.local().store(1, Ordering::Relaxed);
+        for cpu in 1..CPUS {
+            let probe = PROBE.on(CpuId::new(cpu)).expect("online");
+            assert_eq!(
+                probe.load(Ordering::Relaxed),
+                TEMPLATE,
+                "cpu {cpu} shares the BSP's copy"
+            );
+        }
+    }
+}

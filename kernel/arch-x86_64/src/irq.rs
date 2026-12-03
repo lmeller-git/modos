@@ -131,7 +131,7 @@ impl IrqDeliveryCapability for X86_64 {
     }
 }
 
-static TOTAL_TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TOTAL_TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) mod handlers {
     use core::sync::atomic::Ordering;
@@ -298,5 +298,67 @@ mod tests {
                 prop_assert_eq!(rest, free.into_iter().collect::<Vec<_>>());
             }
         }
+    }
+}
+
+#[cfg(kernel_test)]
+mod ktests {
+    use alloc::{collections::BTreeSet, vec::Vec};
+
+    use arch_interfaces::interrupt::{Affinity, IrqDeliveryCapability, IrqError, IrqTarget};
+    use kernel_types::cpu::CpuId;
+    use ktest::kernel_test;
+
+    use super::is_external;
+    use crate::X86_64;
+
+    /// Allocates every free vector of `cpu`.
+    fn drain(cpu: CpuId) -> Vec<IrqTarget> {
+        let mut taken = Vec::new();
+        loop {
+            match X86_64::alloc_target(Affinity::Cpu(cpu)) {
+                Ok(target) => taken.push(target),
+                Err(err) => {
+                    assert_eq!(err, IrqError::NoFreeIrq);
+                    return taken;
+                }
+            }
+        }
+    }
+
+    #[kernel_test(cpus = 2)]
+    fn targets() {
+        for cpu in [CpuId::new(0), CpuId::new(1)] {
+            let taken = drain(cpu);
+            let vectors: BTreeSet<u32> = taken.iter().map(|t| t.vector).collect();
+            assert_eq!(vectors.len(), taken.len(), "a vector was handed out twice");
+            assert!(
+                taken
+                    .iter()
+                    .all(|t| t.cpu == cpu && is_external(t.vector as usize))
+            );
+            assert!(!vectors.is_empty());
+
+            taken.into_iter().for_each(X86_64::free_target);
+            let again = drain(cpu);
+            assert_eq!(again.len(), vectors.len(), "freed vectors are not reusable");
+            again.into_iter().for_each(X86_64::free_target);
+        }
+
+        assert_eq!(
+            X86_64::alloc_target(Affinity::Cpu(CpuId::new(2))),
+            Err(IrqError::InvalidTarget)
+        );
+
+        let any: Vec<IrqTarget> = (0..2)
+            .map(|_| X86_64::alloc_target(Affinity::Any).expect("free vectors"))
+            .collect();
+        let cpus: BTreeSet<usize> = any.iter().map(|t| t.cpu.value()).collect();
+        assert_eq!(
+            cpus,
+            BTreeSet::from([0, 1]),
+            "`Any` does not spread over the cpus"
+        );
+        any.into_iter().for_each(X86_64::free_target);
     }
 }

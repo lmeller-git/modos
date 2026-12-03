@@ -6,7 +6,7 @@ members = [
 ]
 default-members = [
   "kernel/[!.]*/",
-  "testing/test-types",
+  "testing/ktest",
   "testing/test-gen",
 ]
 exclude = []

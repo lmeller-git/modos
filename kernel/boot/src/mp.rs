@@ -82,7 +82,8 @@ pub struct MpBootInfo {
 }
 
 impl MpBootInfo {
-    /// Starts `cpu`, which calls `entry(arg)` on its own bootloader stack.
+    /// Starts `cpu`, which calls `entry(arg)` on its own bootloader stack and the bootloaders
+    /// page tables. Every cpu enters at the same `entry`.
     pub fn start_cpu(&self, cpu: CpuId, entry: CpuEntry, arg: NonNull<()>) {
         self.starter.start(cpu, entry, arg);
     }

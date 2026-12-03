@@ -25,7 +25,7 @@ BINARY = "kernel"
 # Host test helpers: dev-dependency only.
 TEST_ONLY = {"test-host"}
 # Test table and report protocol, shared by kernel and harness: depends on neither.
-TEST_PROTOCOL = {"test-types", "test-gen"}
+TEST_PROTOCOL = {"ktest", "test-gen"}
 # Host-only tools: read kernel images, never link into them.
 HOST_TOOLS = {"harness"}
 

@@ -59,3 +59,19 @@ pub(crate) fn disable(route_imcr: bool) {
         }
     });
 }
+
+#[cfg(kernel_test)]
+mod ktests {
+    use ktest::kernel_test;
+    use x86_64::instructions::port::Port;
+
+    use super::{MASK_ALL, PIC1_DATA, PIC2_DATA};
+
+    #[kernel_test]
+    fn masked() {
+        for port in [PIC1_DATA, PIC2_DATA] {
+            let mask = unsafe { Port::<u8>::new(port).read() };
+            assert_eq!(mask, MASK_ALL, "PIC data port {port:#x}");
+        }
+    }
+}

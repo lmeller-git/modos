@@ -4,7 +4,7 @@ use early_log::early_println;
 use irq_interfaces::x86::LapicNmiTable;
 use x86_64::instructions::interrupts;
 
-const TICK_PERIOD_MS: u32 = 10;
+pub(crate) const TICK_PERIOD_MS: u32 = 10;
 
 /// Bring up the lapic on the bsp. Returns its apic ID.
 ///
@@ -297,11 +297,10 @@ pub(crate) mod timer {
 
     /// Start the monotonic clock: record the boot TSC and calibrate its frequency.
     pub(crate) fn init_clock(tsc_hz: Option<u64>) {
+        BOOT_TSC.store(rdtsc_serialized(), Ordering::Relaxed);
         let hz = if let Some(tsc_hz) = tsc_hz {
             tsc_hz
         } else {
-            BOOT_TSC.store(rdtsc_serialized(), Ordering::Relaxed);
-
             if !cpuid::has_invariant_tsc() {
                 early_println!("[WARN] TSC is not invariant: nanos_since_boot() may drift or jump");
             }
@@ -470,6 +469,58 @@ pub(crate) mod timer {
                 };
                 prop_assert_eq!(u128::from(ticks_to_nanos(ticks, hz)), expected);
             }
+        }
+    }
+
+    #[cfg(kernel_test)]
+    mod ktests {
+        use core::sync::atomic::Ordering;
+
+        use ktest::kernel_test;
+
+        use super::nanos_since_boot;
+        use crate::{apic::TICK_PERIOD_MS, irq::TOTAL_TIMER_TICKS};
+
+        const NANOS_PER_TICK: u64 = TICK_PERIOD_MS as u64 * 1_000_000;
+        const WINDOW_NANOS: u64 = 200_000_000;
+
+        fn ticks() -> u64 {
+            TOTAL_TIMER_TICKS.load(Ordering::Relaxed)
+        }
+
+        /// Spins for `nanos` of clock time.
+        fn wait(nanos: u64) {
+            let start = nanos_since_boot();
+            while nanos_since_boot() - start < nanos {
+                core::hint::spin_loop();
+            }
+        }
+
+        /// The tick rate matches the clock. With one cpu, all ticks are the BSP's.
+        #[kernel_test(cpus = 1)]
+        fn paced() {
+            let before = ticks();
+            wait(WINDOW_NANOS);
+            let ticked = (ticks() - before) * NANOS_PER_TICK;
+            assert!(
+                (WINDOW_NANOS / 2..=WINDOW_NANOS * 2).contains(&ticked),
+                "{ticked} ns of ticks in {WINDOW_NANOS} ns"
+            );
+        }
+
+        /// The clock starts in `init_clock`, shortly before the tick (about 60 ms under QEMU),
+        /// not at TSC reset.
+        #[kernel_test(cpus = 1)]
+        fn epoch() {
+            const SLACK: u64 = 300_000_000;
+            wait(WINDOW_NANOS);
+            let ticked = ticks() * NANOS_PER_TICK;
+            let nanos = nanos_since_boot();
+            assert!(nanos >= ticked, "the tick ran before the clock started");
+            assert!(
+                nanos - ticked < SLACK,
+                "clock {nanos} ns, ticks {ticked} ns"
+            );
         }
     }
 }

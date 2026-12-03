@@ -15,6 +15,8 @@ use x86_64::{
     structures::paging::{FrameAllocator, Mapper, Page, PageTableFlags, Size4KiB},
 };
 
+use crate::frame::GlobalFrameAlloc;
+
 const PAGE: usize = kernel_types::frame::FRAME_4KIB_SIZE;
 
 /// `count` stacks of `size` bytes from `start`, each preceded by a guard page.
@@ -52,10 +54,9 @@ impl StackRegion {
             Page::containing_address(VirtAddr::new((base + self.size) as u64)),
         );
 
-        let mut frame_alloc = crate::frame::get_frame_alloc().lock();
         let mut pagetable = crate::page::get_pagetable().lock();
         for page in pages {
-            let frame = frame_alloc
+            let frame = GlobalFrameAlloc
                 .allocate_frame()
                 .expect("out of memory mapping a stack");
             unsafe {
@@ -63,7 +64,7 @@ impl StackRegion {
                     page,
                     frame,
                     PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE,
-                    &mut *frame_alloc,
+                    &mut GlobalFrameAlloc,
                 )
             }
             .expect("each stack is mapped once")

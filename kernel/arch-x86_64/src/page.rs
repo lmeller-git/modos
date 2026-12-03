@@ -4,7 +4,14 @@ use spin::Mutex;
 use x86_64::{
     VirtAddr,
     registers::control::Cr3,
-    structures::paging::{OffsetPageTable, PageTable},
+    structures::paging::{
+        FrameAllocator,
+        OffsetPageTable,
+        PageTable,
+        PageTableFlags,
+        PhysFrame,
+        Size4KiB,
+    },
 };
 
 use crate::conv;
@@ -15,9 +22,16 @@ pub(crate) fn get_pagetable<'a>() -> &'a Mutex<OffsetPageTable<'static>> {
     PAGETABLE.get().expect("page table not initialised")
 }
 
-pub(crate) fn init_pagetable(hhdm: Hhdm) {
-    let level_4_table = unsafe { active_level_4_table(hhdm) };
+/// Moves this core onto a copy of the bootloaders page tables in `frames` and manages it.
+pub(crate) fn init_pagetable(hhdm: Hhdm, frames: &mut impl FrameAllocator<Size4KiB>) {
+    let (boot_root, cr3_flags) = Cr3::read();
+    // SAFETY: CR3 names the live hierarchy, which the HHDM maps.
+    let root = unsafe { copy_table(hhdm, boot_root, 4, frames) };
+    // SAFETY: the copy maps exactly what the live tables map.
+    unsafe { Cr3::write(root, cr3_flags) };
 
+    // SAFETY: `root` is the active level 4 table, owned by `PAGETABLE` from here on.
+    let level_4_table = unsafe { table(hhdm, root).as_mut() };
     PAGETABLE.init_once(|| unsafe {
         Mutex::new(OffsetPageTable::new(
             level_4_table,
@@ -26,12 +40,206 @@ pub(crate) fn init_pagetable(hhdm: Hhdm) {
     });
 }
 
-// reads current p4 rom cpu (CR3) and returns pointer
-unsafe fn active_level_4_table(hhdm: Hhdm) -> &'static mut PageTable {
-    let (level_4_table_frame, _) = Cr3::read();
-    let phys = PhysAddr::new(conv::to_usize(level_4_table_frame.start_address().as_u64()));
-    let mut page_table_ptr = hhdm
-        .ptr::<PageTable>(phys)
-        .expect("level 4 table outside the HHDM");
-    unsafe { page_table_ptr.as_mut() }
+/// Loads the kernels global page tables on this core.
+///
+/// # Safety
+///
+/// The kernels global page tables must map the code and stack this core runs on.
+pub(crate) unsafe fn activate() {
+    let table = get_pagetable().lock();
+    let root =
+        core::ptr::from_ref(table.level_4_table()).addr() as u64 - table.phys_offset().as_u64();
+    let root = PhysFrame::containing_address(x86_64::PhysAddr::new(root));
+    unsafe { Cr3::write(root, Cr3::read().1) };
+}
+
+/// Copies the level `level` table in `frame` and every table below it into fresh frames.
+///
+/// # Safety
+///
+/// `frame` must hold a page table of `level` whose hierarchy the HHDM maps and stays unchanged
+/// during the copy.
+unsafe fn copy_table(
+    hhdm: Hhdm,
+    frame: PhysFrame,
+    level: u8,
+    frames: &mut impl FrameAllocator<Size4KiB>,
+) -> PhysFrame {
+    let copy = frames
+        .allocate_frame()
+        .expect("out of memory copying the page tables");
+    // SAFETY: the caller guarantees `frame`; `copy` is a fresh frame (zeroed), owned here.
+    let (source, target) = unsafe { (table(hhdm, frame).as_ref(), table(hhdm, copy).as_mut()) };
+    for (from, to) in source.iter().zip(target.iter_mut()) {
+        let flags = from.flags();
+        if level > 1
+            && flags.contains(PageTableFlags::PRESENT)
+            && !flags.contains(PageTableFlags::HUGE_PAGE)
+        {
+            let child = PhysFrame::containing_address(from.addr());
+            // SAFETY: a present, non-huge entry above level 1 names the next table.
+            let child = unsafe { copy_table(hhdm, child, level - 1, frames) };
+            to.set_addr(child.start_address(), flags);
+        } else {
+            *to = from.clone();
+        }
+    }
+    copy
+}
+
+fn table(hhdm: Hhdm, frame: PhysFrame) -> core::ptr::NonNull<PageTable> {
+    let phys = PhysAddr::new(conv::to_usize(frame.start_address().as_u64()));
+    hhdm.ptr(phys).expect("page table outside the HHDM")
+}
+
+#[cfg(kernel_test)]
+mod ktests {
+    use alloc::{collections::BTreeSet, vec::Vec};
+
+    use arch_interfaces::mm::{
+        FrameAllocatorCapability,
+        FrameDeallocationError,
+        FrameDeallocator,
+        FrameDeallocatorCapability,
+        MemMapperCapability,
+        MemUnmapperCapability,
+        PageFlags,
+        PageTableError,
+        TLBFlushCapability,
+    };
+    use kernel_types::{
+        addr::PhysAddr,
+        frame::{FRAME_4KIB_SIZE, PhysMemoryFrame, VirtMemoryFrame},
+    };
+    use ktest::kernel_test;
+
+    use crate::{
+        X86_64,
+        frame::{GlobalFrameAlloc, X86FrameAllocView},
+        ktest_util::{hhdm_ptr, scratch_page, table_frames},
+    };
+
+    const RW: PageFlags = PageFlags::PRESENT
+        .union(PageFlags::WRITABLE)
+        .union(PageFlags::NO_EXECUTE);
+    const PATTERN: u64 = 0x5a5a_1234_dead_beef;
+    /// `ret`
+    const RET: u8 = 0xc3;
+
+    /// Maps scratch page `slot` to a fresh frame.
+    fn map(slot: usize, flags: PageFlags) -> (VirtMemoryFrame, PhysMemoryFrame) {
+        let page = scratch_page(slot);
+        let frame = X86_64::allocate().expect("a free frame");
+        let flush = unsafe { X86_64::map_to_global(page, frame, flags) }.expect("page unmapped");
+        X86_64::flush(flush).expect("local flush");
+        (page, frame)
+    }
+
+    fn unmap(page: VirtMemoryFrame) -> Result<PhysMemoryFrame, PageTableError> {
+        let (frame, flush) = X86_64::unmap(page, &mut X86FrameAllocView(&mut GlobalFrameAlloc))?;
+        X86_64::flush(flush).expect("local flush");
+        Ok(frame)
+    }
+
+    /// Unmaps `page` and frees its frame.
+    fn release(page: VirtMemoryFrame) {
+        let frame = unmap(page).expect("page mapped");
+        // SAFETY: the frame was only reachable through `page`, which is gone.
+        unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
+    }
+
+    #[kernel_test]
+    fn map_unmap() {
+        let (page, frame) = map(0, RW);
+        unsafe { page.get().as_mut_ptr::<u64>().write_volatile(PATTERN) };
+        // SAFETY: the frame is mapped and owned by this test.
+        assert_eq!(unsafe { hhdm_ptr::<u64>(frame).read_volatile() }, PATTERN);
+
+        let other = X86_64::allocate().expect("a free frame");
+        assert!(unsafe { X86_64::map_to_global(page, other, RW) }.is_err());
+        unsafe { X86_64::deallocate(other) }.expect("frame from the allocator");
+
+        assert_eq!(unmap(page).ok(), Some(frame));
+        assert!(unmap(page).is_err());
+        unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
+
+        // The page can be mapped again once it is free.
+        let (page, _) = map(0, RW);
+        release(page);
+    }
+
+    /// Frees, through `X86_64`, and records what `unmap` hands back.
+    struct Recording(Vec<PhysMemoryFrame>);
+
+    impl FrameDeallocator<FRAME_4KIB_SIZE> for Recording {
+        unsafe fn deallocate(
+            &mut self,
+            frame: PhysMemoryFrame,
+        ) -> Result<(), FrameDeallocationError> {
+            self.0.push(frame);
+            unsafe { X86_64::deallocate(frame) }
+        }
+    }
+
+    fn tables() -> BTreeSet<PhysAddr> {
+        table_frames().into_iter().collect()
+    }
+
+    /// `unmap` frees exactly the page tables its page alone needed.
+    #[kernel_test]
+    fn unmap_frees_tables() {
+        let before = tables();
+        let (page, frame) = map(5, RW);
+        let created: BTreeSet<_> = tables().difference(&before).copied().collect();
+        assert!(!created.is_empty(), "the scratch region already had tables");
+
+        let mut freed = Recording(Vec::new());
+        let (unmapped, flush) = X86_64::unmap(page, &mut freed).expect("page mapped");
+        X86_64::flush(flush).expect("local flush");
+        assert_eq!(unmapped, frame);
+        unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
+
+        assert_eq!(tables(), before);
+        let freed: BTreeSet<_> = freed.0.iter().map(|f| f.get()).collect();
+        assert_eq!(freed, created);
+    }
+
+    #[kernel_test(should_panic)]
+    fn unmapped_faults() {
+        let (page, _) = map(1, RW);
+        release(page);
+        unsafe { page.get().as_ptr::<u64>().read_volatile() };
+    }
+
+    #[kernel_test(should_panic)]
+    fn read_only_faults() {
+        let (page, frame) = map(2, PageFlags::PRESENT | PageFlags::NO_EXECUTE);
+        unsafe { hhdm_ptr::<u64>(frame).write_volatile(PATTERN) };
+        assert_eq!(
+            unsafe { page.get().as_ptr::<u64>().read_volatile() },
+            PATTERN
+        );
+        unsafe { page.get().as_mut_ptr::<u64>().write_volatile(0) };
+    }
+
+    /// Writes `ret` to scratch page `slot`, mapped with `flags`, and calls it.
+    fn call_page(slot: usize, flags: PageFlags) -> VirtMemoryFrame {
+        let (page, frame) = map(slot, flags);
+        unsafe { hhdm_ptr::<u8>(frame).write_volatile(RET) };
+        // SAFETY: the page holds a single `ret`.
+        let code: extern "C" fn() = unsafe { core::mem::transmute(page.get().as_ptr::<u8>()) };
+        code();
+        page
+    }
+
+    /// Control for `no_execute_faults`: the same call succeeds without NX.
+    #[kernel_test]
+    fn executable() {
+        release(call_page(3, PageFlags::PRESENT));
+    }
+
+    #[kernel_test(should_panic)]
+    fn no_execute_faults() {
+        call_page(4, PageFlags::PRESENT | PageFlags::NO_EXECUTE);
+    }
 }

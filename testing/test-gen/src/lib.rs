@@ -3,16 +3,34 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
-use syn::{ItemFn, LitInt, meta::ParseNestedMeta, parse_macro_input};
+use syn::{
+    ItemFn,
+    LitInt,
+    LitStr,
+    Token,
+    meta::ParseNestedMeta,
+    parse_macro_input,
+    punctuated::Punctuated,
+};
+
+/// Joins the extra QEMU arguments; mirrors `ktest::QEMU_ARG_SEPARATOR`.
+const QEMU_ARG_SEPARATOR: char = '\0';
 
 /// Registers a `fn()` as an in-kernel test.
 ///
-/// Options: `timeout_ms = N`, `cpus = N`, `clean_before`, `clean_after`, `clean` (clean before and after), `should_panic`, `ignore`.
+/// Options: `timeout_ms = N`, `cpus = N`, `qemu_args = ["-m", "256M", ..]` (appended to the
+/// harness's QEMU arguments), `clean_before`, `clean_after`, `clean` (clean before and after),
+/// `should_panic`, `ignore`.
 #[proc_macro_attribute]
 pub fn kernel_test(args: TokenStream, input: TokenStream) -> TokenStream {
-    let mut config = quote!(::test_types::TestConfig::new());
+    let mut config = quote!(::ktest::TestConfig::new());
+    let mut qemu_args = String::new();
     let parser = syn::meta::parser(|meta| {
-        config.extend(option(&meta)?);
+        if meta.path.is_ident("qemu_args") {
+            qemu_args = parse_qemu_args(&meta)?;
+        } else {
+            config.extend(option(&meta)?);
+        }
         Ok(())
     });
     parse_macro_input!(args with parser);
@@ -28,8 +46,9 @@ pub fn kernel_test(args: TokenStream, input: TokenStream) -> TokenStream {
         const _: () = {
             #[used]
             #[unsafe(link_section = ".kernel_tests.entries")]
-            static DESCRIPTOR: ::test_types::TestDescriptor = ::test_types::TestDescriptor::new(
+            static DESCRIPTOR: ::ktest::TestDescriptor = ::ktest::TestDescriptor::new(
                 ::core::concat!(::core::module_path!(), "::", ::core::stringify!(#name)),
+                #qemu_args,
                 #config,
                 #name,
             );
@@ -38,11 +57,31 @@ pub fn kernel_test(args: TokenStream, input: TokenStream) -> TokenStream {
     .into()
 }
 
+/// `qemu_args = ["..", ..]`, encoded for `ktest::qemu_args`.
+fn parse_qemu_args(meta: &ParseNestedMeta<'_>) -> syn::Result<String> {
+    let input = meta.value()?;
+    let content;
+    syn::bracketed!(content in input);
+    let args = Punctuated::<LitStr, Token![,]>::parse_terminated(&content)?;
+    let mut encoded = Vec::with_capacity(args.len());
+    for arg in &args {
+        let value = arg.value();
+        if value.is_empty() || value.contains(QEMU_ARG_SEPARATOR) {
+            return Err(syn::Error::new(
+                arg.span(),
+                "a QEMU argument must be non-empty and free of NUL",
+            ));
+        }
+        encoded.push(value);
+    }
+    Ok(encoded.join(&String::from(QEMU_ARG_SEPARATOR)))
+}
+
 /// The `TestConfig` builder calls for one option. A zero count fails const evaluation.
 fn option(meta: &ParseNestedMeta<'_>) -> syn::Result<TokenStream2> {
     let flags = |flags: &[&str]| {
         let flags = flags.iter().map(|flag| format_ident!("{flag}"));
-        quote!(#(.with_flags(::test_types::Flags::#flags))*)
+        quote!(#(.with_flags(::ktest::Flags::#flags))*)
     };
     let name = meta.path.get_ident().map(ToString::to_string);
     Ok(match name.as_deref() {
@@ -61,8 +100,8 @@ fn option(meta: &ParseNestedMeta<'_>) -> syn::Result<TokenStream2> {
         Some("ignore") => flags(&["IGNORE"]),
         _ => {
             return Err(meta.error(
-                "expected `timeout_ms = N`, `cpus = N`, `clean`, `clean_before`, `clean_after`, \
-                 `should_panic` or `ignore`",
+                "expected `timeout_ms = N`, `cpus = N`, `qemu_args = [..]`, `clean`, \
+                 `clean_before`, `clean_after`, `should_panic` or `ignore`",
             ));
         }
     })

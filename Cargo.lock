@@ -104,6 +104,7 @@ dependencies = [
  "early-log",
  "irq-interfaces",
  "kernel-types",
+ "ktest",
  "mem-layout",
  "platform",
  "proptest",
@@ -162,6 +163,7 @@ dependencies = [
  "kernel-types",
  "limine",
  "proptest",
+ "spin",
  "test-host",
 ]
 
@@ -344,6 +346,7 @@ version = "0.1.0"
 dependencies = [
  "arch",
  "kernel-types",
+ "ktest",
  "linked_list_allocator",
  "mem-layout",
  "proptest",
@@ -392,11 +395,11 @@ dependencies = [
  "anyhow",
  "clap",
  "is_terminal_polyfill",
+ "ktest",
  "object",
  "proptest",
  "tempfile",
  "test-host",
- "test-types",
 ]
 
 [[package]]
@@ -446,9 +449,9 @@ dependencies = [
  "irq",
  "kernel-tests",
  "kernel-types",
+ "ktest",
  "platform",
  "spin",
- "test-types",
  "x86_64",
 ]
 
@@ -469,10 +472,10 @@ name = "kernel-tests"
 version = "0.1.0"
 dependencies = [
  "early-log",
+ "ktest",
  "minicov",
  "proptest",
  "test-host",
- "test-types",
 ]
 
 [[package]]
@@ -482,6 +485,17 @@ dependencies = [
  "derive_more",
  "proptest",
  "test-host",
+]
+
+[[package]]
+name = "ktest"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "proptest",
+ "test-gen",
+ "test-host",
+ "zerocopy",
 ]
 
 [[package]]
@@ -615,6 +629,7 @@ dependencies = [
  "irq-interfaces",
  "kernel-acpi",
  "kernel-types",
+ "ktest",
  "platform-interfaces",
  "proptest",
  "spin",
@@ -850,17 +865,6 @@ name = "test-host"
 version = "0.1.0"
 dependencies = [
  "proptest",
-]
-
-[[package]]
-name = "test-types"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "proptest",
- "test-gen",
- "test-host",
- "zerocopy",
 ]
 
 [[package]]

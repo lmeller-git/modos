@@ -12,12 +12,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use ktest::RUN_KEY;
 use tempfile::TempDir;
-use test_types::RUN_KEY;
 
 use crate::{
     elf::Test,
-    plan::Batch,
+    plan::{Batch, Machine},
     session::{End, Report, Session},
 };
 
@@ -26,7 +26,7 @@ use crate::{
 pub(crate) struct Config {
     pub(crate) qemu: PathBuf,
     pub(crate) ovmf_code: PathBuf,
-    /// After the defaults, so they override e.g. `-m`.
+    /// After the defaults and before a test's own arguments, so they override e.g. `-m`.
     pub(crate) extra_args: Vec<String>,
     pub(crate) test_timeout: Duration,
     pub(crate) boot_timeout: Duration,
@@ -74,14 +74,14 @@ impl BootDir {
     }
 
     /// Headless QEMU booting this directory.
-    fn command(&self, config: &Config, cpus: u16) -> Command {
+    fn command(&self, config: &Config, machine: &Machine) -> Command {
         let vars = self.dir.path().join("ovmf-vars.fd");
         let args = [
             "-M q35 -m 1G -no-reboot -serial stdio -nic none -display none".into(),
             "-device isa-debug-exit,iobase=0xf4,iosize=0x04".into(),
             // Without a boot index, OVMF may try PXE first and take a minute to give up.
             "-device virtio-blk-pci,drive=esp,bootindex=0".into(),
-            format!("-smp {cpus}"),
+            format!("-smp {}", machine.cpus),
         ];
         // Paths may contain spaces, so they are never split.
         let drives = [
@@ -102,7 +102,8 @@ impl BootDir {
                     .flat_map(|group: &String| group.split_ascii_whitespace()),
             )
             .args(drives.iter().flat_map(|drive| ["-drive", drive]))
-            .args(&config.extra_args);
+            .args(&config.extra_args)
+            .args(&machine.qemu_args);
         command
     }
 }
@@ -111,7 +112,7 @@ impl BootDir {
 pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch) -> Result<Report> {
     let range = &batch.range;
     dir.write_config(&format!("{}={}..{}", RUN_KEY, range.start, range.end))?;
-    let mut command = dir.command(config, batch.cpus);
+    let mut command = dir.command(config, &batch.machine);
     let profraw = config
         .profraw_dir
         .as_deref()

@@ -24,6 +24,9 @@ x86_64 = { workspace = true }
 spin = { workspace = true }
 uart_16550 = "0.3.2"
 
+[target.'cfg(kernel_test)'.dependencies]
+ktest = { path = "../../testing/ktest", features = ["macros"] }
+
 [dev-dependencies]
 proptest = { workspace = true }
 test-host = { path = "../test-host" }

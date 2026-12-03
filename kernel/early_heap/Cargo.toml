@@ -17,6 +17,9 @@ linked_list_allocator = "0.10.5"
 spin = { workspace = true }
 mem-layout = { path = "../mem-layout" }
 
+[target.'cfg(kernel_test)'.dependencies]
+ktest = { path = "../../testing/ktest", features = ["macros"] }
+
 [dev-dependencies]
 proptest = { workspace = true }
 test-host = { path = "../test-host" }

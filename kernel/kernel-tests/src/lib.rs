@@ -16,7 +16,7 @@ use core::{
 };
 
 use early_log::early_println;
-use test_types::{Flags, Header, RUN_KEY, TestDescriptor, report::Event};
+use ktest::{Flags, Header, RUN_KEY, TestDescriptor, report::Event};
 
 #[cfg(all(feature = "coverage", target_os = "none"))]
 mod coverage;

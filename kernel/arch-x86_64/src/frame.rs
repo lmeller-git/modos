@@ -13,6 +13,8 @@ use x86_64::structures::paging::{FrameAllocator, FrameDeallocator, PhysFrame, Si
 
 use crate::conv;
 
+/// Innermost lock: no other lock is taken while it is held. Mappers allocate through
+/// [`GlobalFrameAlloc`], which locks it per call.
 pub(crate) static FRAME_ALLOC: OnceCell<Mutex<LinkedListFrameAllocator>> = OnceCell::uninit();
 
 pub(crate) fn init_frame_alloc(memmap: &MemoryMap<'_>, hhdm: Hhdm) {
@@ -22,6 +24,21 @@ pub(crate) fn init_frame_alloc(memmap: &MemoryMap<'_>, hhdm: Hhdm) {
 pub(crate) fn get_frame_alloc<'a>()
 -> &'a Mutex<impl FrameAllocator<Size4KiB> + FrameDeallocator<Size4KiB>> {
     FRAME_ALLOC.get().expect("frame allocator not initialised")
+}
+
+/// The global frame allocator, locked for each frame only.
+pub(crate) struct GlobalFrameAlloc;
+
+unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAlloc {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        get_frame_alloc().lock().allocate_frame()
+    }
+}
+
+impl FrameDeallocator<Size4KiB> for GlobalFrameAlloc {
+    unsafe fn deallocate_frame(&mut self, frame: PhysFrame<Size4KiB>) {
+        unsafe { get_frame_alloc().lock().deallocate_frame(frame) };
+    }
 }
 
 pub(crate) struct LinkedListFrameAllocator {
@@ -507,5 +524,109 @@ mod tests {
     fn batches() {
         let pages = 2 * 1000 + 100;
         check(&[span(0, pages, MEMMAP_USABLE)], &[]);
+    }
+}
+
+#[cfg(kernel_test)]
+mod ktests {
+    use alloc::{collections::BTreeSet, vec::Vec};
+
+    use arch_interfaces::mm::{FrameAllocatorCapability, FrameDeallocatorCapability};
+    use boot::memmap::RegionKind;
+    use kernel_types::frame::{FRAME_4KIB_SIZE, PhysMemoryFrame};
+    use ktest::kernel_test;
+
+    use crate::{
+        X86_64,
+        ktest_util::{hhdm_ptr, region_kind, table_frames},
+    };
+
+    /// More than one refill batch.
+    const COUNT: usize = 2500;
+
+    fn allocatable(frame: PhysMemoryFrame) -> bool {
+        matches!(
+            region_kind(frame.get()),
+            Some(RegionKind::Usable | RegionKind::BootloaderReclaimable)
+        )
+    }
+
+    fn words(frame: PhysMemoryFrame) -> &'static mut [u64] {
+        // SAFETY: the frame was allocated by the calling test and is only used through this slice.
+        unsafe {
+            core::slice::from_raw_parts_mut(
+                hhdm_ptr::<u64>(frame).as_ptr(),
+                FRAME_4KIB_SIZE / size_of::<u64>(),
+            )
+        }
+    }
+
+    fn allocate(count: usize) -> Vec<PhysMemoryFrame> {
+        (0..count)
+            .map(|_| X86_64::allocate().expect("free frames"))
+            .collect()
+    }
+
+    fn free(frames: Vec<PhysMemoryFrame>) {
+        for frame in frames {
+            // SAFETY: allocated by the test and no longer used.
+            unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
+        }
+    }
+
+    fn distinct(frames: &[PhysMemoryFrame]) -> bool {
+        let set: BTreeSet<usize> = frames.iter().map(|f| f.get().as_usize()).collect();
+        set.len() == frames.len()
+    }
+
+    #[kernel_test]
+    fn allocate_free() {
+        let frames = allocate(COUNT);
+        assert!(distinct(&frames), "a frame was handed out twice");
+        for &frame in &frames {
+            assert!(allocatable(frame), "{frame:?} is not usable memory");
+            let words = words(frame);
+            assert!(words.iter().all(|&w| w == 0), "{frame:?} is not zeroed");
+            words.fill(u64::MAX);
+        }
+        free(frames);
+
+        // Freed frames come back zeroed.
+        let frames = allocate(COUNT);
+        assert!(frames.iter().all(|&f| words(f).iter().all(|&w| w == 0)));
+        free(frames);
+    }
+
+    /// The allocator owns all bootloader-reclaimable memory after core release, so no live page
+    /// table may sit there.
+    #[kernel_test]
+    fn page_tables_reserved() {
+        let tables = table_frames();
+        let reclaimed: Vec<_> = tables
+            .iter()
+            .filter(|&&table| region_kind(table) == Some(RegionKind::BootloaderReclaimable))
+            .collect();
+        assert!(
+            reclaimed.is_empty(),
+            "{} of {} live page tables are in reclaimed memory, e.g. {:?}",
+            reclaimed.len(),
+            tables.len(),
+            reclaimed.first()
+        );
+    }
+
+    #[kernel_test(qemu_args = ["-m", "256M"], clean_after, timeout_ms = 120000)]
+    fn exhaustion() {
+        let mut frames = Vec::new();
+        while let Some(frame) = X86_64::allocate() {
+            frames.push(frame);
+        }
+        assert!(!frames.is_empty());
+        assert!(distinct(&frames), "a frame was handed out twice");
+        assert!(frames.iter().all(|&f| allocatable(f)));
+
+        let last = frames.pop().expect("non-empty");
+        unsafe { X86_64::deallocate(last) }.expect("frame from the allocator");
+        assert_eq!(X86_64::allocate(), Some(last));
     }
 }

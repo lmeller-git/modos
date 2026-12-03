@@ -464,3 +464,106 @@ mod tests {
         }
     }
 }
+
+#[cfg(kernel_test)]
+mod ktests {
+    use irq_interfaces::{IrqSpec, IrqTarget, Polarity, TriggerMode, x86::IsaIrq};
+    use kernel_types::cpu::CpuId;
+    use ktest::kernel_test;
+    use x2apic::ioapic::{IrqFlags, IrqMode, RedirectionTableEntry};
+
+    use super::{IoApicManager, PARKING_VECTOR};
+
+    fn manager() -> &'static IoApicManager {
+        IoApicManager::global().expect("I/O APICs are set up before the tests")
+    }
+
+    fn entry(mgr: &IoApicManager, index: usize, pin: u8) -> RedirectionTableEntry {
+        mgr.with_pin(index, pin, |ioapic, pin| unsafe { ioapic.table_entry(pin) })
+    }
+
+    fn is_parked(entry: &RedirectionTableEntry) -> bool {
+        matches!(entry.mode(), IrqMode::Fixed)
+            && entry.flags() == IrqFlags::MASKED
+            && entry.vector() == PARKING_VECTOR
+    }
+
+    /// `(index, pin, gsi)` of every pin.
+    fn pins(mgr: &IoApicManager) -> impl Iterator<Item = (usize, u8, u32)> {
+        let ranges: alloc::vec::Vec<(u32, u8)> = mgr
+            .ioapics
+            .lock()
+            .iter()
+            .map(|io| (io.info.gsi_base, io.max_entry))
+            .collect();
+        ranges
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, (base, max))| {
+                (0..=max).map(move |pin| (index, pin, base + u32::from(pin)))
+            })
+    }
+
+    /// Only the keyboard (registered at boot) and firmware NMI sources leave the parking spot.
+    #[kernel_test]
+    fn parked() {
+        let mgr = manager();
+        let keyboard = mgr.isa_irq_line(IsaIrq::new(1).expect("valid")).hwirq;
+        for (index, pin, gsi) in pins(mgr) {
+            let entry = entry(mgr, index, pin);
+            if gsi == keyboard {
+                assert!(
+                    !entry.flags().contains(IrqFlags::MASKED),
+                    "the keyboard is masked"
+                );
+                assert_ne!(entry.vector(), PARKING_VECTOR);
+            } else if mgr.reserved.contains(&gsi) {
+                assert!(matches!(entry.mode(), IrqMode::NonMaskable), "GSI {gsi}");
+            } else {
+                assert!(is_parked(&entry), "GSI {gsi} is live: {:?}", entry.flags());
+            }
+        }
+    }
+
+    /// `route`, `set_masked` and `park` program exactly the entry they own.
+    #[kernel_test]
+    fn route_lifecycle() {
+        let mgr = manager();
+        let (index, pin, gsi) = pins(mgr).last().expect("at least one pin");
+        assert!(is_parked(&entry(mgr, index, pin)), "GSI {gsi} is in use");
+
+        let spec = IrqSpec {
+            hwirq: gsi,
+            trigger: TriggerMode::Level,
+            polarity: Polarity::ActiveLow,
+        };
+        let vector = 0x80;
+        let line = mgr
+            .route(
+                spec,
+                IrqTarget {
+                    cpu: CpuId::new(0),
+                    vector,
+                },
+            )
+            .expect("a free GSI");
+        let routed = entry(mgr, index, pin);
+        assert!(matches!(routed.mode(), IrqMode::Fixed));
+        assert_eq!(u32::from(routed.vector()), vector);
+        assert_eq!(Some(routed.dest()), mgr.dests[0].map(|dest| dest.0));
+        assert_eq!(
+            routed.flags(),
+            IrqFlags::MASKED | IrqFlags::LEVEL_TRIGGERED | IrqFlags::LOW_ACTIVE
+        );
+
+        // Unmasked only for the read-back: nothing drives this line.
+        line.set_masked(false);
+        let unmasked = entry(mgr, index, pin).flags();
+        line.set_masked(true);
+        assert_eq!(unmasked, IrqFlags::LEVEL_TRIGGERED | IrqFlags::LOW_ACTIVE);
+        assert_eq!(entry(mgr, index, pin).flags(), routed.flags());
+
+        line.park();
+        assert!(is_parked(&entry(mgr, index, pin)));
+    }
+}
