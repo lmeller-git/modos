@@ -24,14 +24,15 @@ impl fmt::Display for InterruptOnFormat {
     }
 }
 
-/// The panic handler must still print and report the panic.
-// F-26: it spins on the serial lock the panicking print holds.
+// Currently early_println deadlocks.
+// TOOD: fix
 #[kernel_test(should_panic, ignore, timeout_ms = 5000)]
 fn panic_while_printing() {
     early_println!("{PanicOnFormat}");
 }
 
-// F-8: the spurious handler spins on the serial lock the interrupted print holds.
+// Currently early_println deadlocks.
+// TODO: fix
 #[kernel_test(ignore, timeout_ms = 5000)]
 fn interrupt_while_printing() {
     early_println!("{InterruptOnFormat}");

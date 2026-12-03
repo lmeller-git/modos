@@ -13,7 +13,7 @@ use x86_64::{
     structures::paging::{Mapper, Page, PageSize, PageTableFlags, PhysFrame, Size4KiB},
 };
 
-use crate::{frame::get_frame_alloc, page::get_pagetable};
+use crate::{frame::GlobalFrameAlloc, page::get_pagetable};
 
 static NEXT_MMIO_VIRT: AtomicUsize = AtomicUsize::new(MMIO_START);
 
@@ -93,11 +93,17 @@ pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: NonZeroUsize) -> VirtAddr
         | PageTableFlags::NO_EXECUTE;
 
     let mut mapper = get_pagetable().lock();
-    let mut allocator = get_frame_alloc().lock();
     for i in 0..window.pages as u64 {
-        unsafe { mapper.map_to(start_page + i, start_frame + i, flags, &mut *allocator) }
-            .expect("the MMIO window is mapped only once per page")
-            .flush();
+        unsafe {
+            mapper.map_to(
+                start_page + i,
+                start_frame + i,
+                flags,
+                &mut GlobalFrameAlloc,
+            )
+        }
+        .expect("the MMIO window is mapped only once per page")
+        .flush();
     }
 
     VirtAddr::new(window.virt as u64)

@@ -297,11 +297,10 @@ pub(crate) mod timer {
 
     /// Start the monotonic clock: record the boot TSC and calibrate its frequency.
     pub(crate) fn init_clock(tsc_hz: Option<u64>) {
+        BOOT_TSC.store(rdtsc_serialized(), Ordering::Relaxed);
         let hz = if let Some(tsc_hz) = tsc_hz {
             tsc_hz
         } else {
-            BOOT_TSC.store(rdtsc_serialized(), Ordering::Relaxed);
-
             if !cpuid::has_invariant_tsc() {
                 early_println!("[WARN] TSC is not invariant: nanos_since_boot() may drift or jump");
             }
@@ -511,8 +510,7 @@ pub(crate) mod timer {
 
         /// The clock starts in `init_clock`, shortly before the tick (about 60 ms under QEMU),
         /// not at TSC reset.
-        // F-25: with a bootloader TSC frequency, `BOOT_TSC` is never set (about 1.2 s too much).
-        #[kernel_test(cpus = 1, ignore)]
+        #[kernel_test(cpus = 1)]
         fn epoch() {
             const SLACK: u64 = 300_000_000;
             wait(WINDOW_NANOS);

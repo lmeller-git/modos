@@ -24,6 +24,7 @@ use limine::{
         TscFrequencyRequest,
     },
 };
+use spin::Once;
 
 use crate::{
     BootLoaderInfo,
@@ -186,16 +187,15 @@ pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInf
     }
 }
 
-struct StartPacket {
-    entry: CpuEntry,
-    arg: NonNull<()>,
-}
+/// The entry of every started cpu. A started cpu runs on the bootloaders page tables, which may
+/// not map the heap, thus we store it here.
+static AP_ENTRY: Once<CpuEntry> = Once::new();
 
 unsafe extern "C" fn ap_trampoline(info: &MpInfo) -> ! {
-    // SAFETY: `Starter::start` passed a leaked `StartPacket` as the extra argument.
-    let StartPacket { entry, arg } =
-        *unsafe { Box::from_raw(info.extra_argument() as *mut StartPacket) };
-    (entry)(arg)
+    let entry = *AP_ENTRY.get().expect("set before the first cpu starts");
+    let arg =
+        NonNull::new(info.extra_argument() as *mut ()).expect("`start` passes a non-null arg");
+    entry(arg)
 }
 
 /// Limine's `MpInfo` of every cpu, indexed by logical id.
@@ -203,8 +203,8 @@ pub(crate) struct Starter(Box<[&'static MpInfo]>);
 
 impl Starter {
     pub(crate) fn start(&self, cpu: CpuId, entry: CpuEntry, arg: NonNull<()>) {
-        let packet = Box::leak(Box::new(StartPacket { entry, arg }));
-        self.0[cpu.value()].bootstrap(ap_trampoline, packet as *mut StartPacket as u64);
+        _ = *AP_ENTRY.call_once(|| entry);
+        self.0[cpu.value()].bootstrap(ap_trampoline, arg.as_ptr() as u64);
     }
 }
 

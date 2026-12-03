@@ -49,10 +49,11 @@ use x86_64::{
         FrameAllocator,
         FrameDeallocator,
         Mapper,
+        Page,
         PageTableFlags,
         PhysFrame,
         Size4KiB,
-        mapper::MapperFlush,
+        mapper::{CleanUp, MapperFlush},
     },
 };
 
@@ -271,6 +272,8 @@ fn bsp_release(packet: &'static mut BSPReleaseData) -> ! {
 }
 
 fn core_startup_trampoline(arg: NonNull<()>) -> ! {
+    // SAFETY: the kernels tables map everything the bootloaders do.
+    unsafe { page::activate() };
     // SAFETY: `core_release` passes a leaked `CPUStartupData` that only this core uses.
     let my_packet = unsafe { arg.cast::<CPUStartupData>().as_mut() };
 
@@ -390,6 +393,16 @@ where
     }
 }
 
+impl<'a, T> FrameDeallocator<Size4KiB> for FrameAllocView<'a, T>
+where
+    T: arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
+{
+    unsafe fn deallocate_frame(&mut self, frame: PhysFrame<Size4KiB>) {
+        unsafe { self.0.deallocate(conv::from_x86_frame(frame)) }
+            .expect("page table frames come from the deallocator's allocator");
+    }
+}
+
 impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
     unsafe fn map_to(
         page: VirtMemoryFrame,
@@ -420,7 +433,7 @@ impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
                 page,
                 frame,
                 flags,
-                &mut X86FrameAllocView(&mut *frame::get_frame_alloc().lock()),
+                &mut X86FrameAllocView(&mut frame::GlobalFrameAlloc),
             )
         }
     }
@@ -429,13 +442,23 @@ impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
 impl MemUnmapperCapability<FRAME_4KIB_SIZE> for X86_64 {
     fn unmap(
         page: VirtMemoryFrame,
-        _frame_deallocator: &mut impl arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
+        frame_deallocator: &mut impl arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
     ) -> Result<(PhysMemoryFrame, Self::Flush), PageTableError> {
-        page::get_pagetable()
-            .lock()
-            .unmap(conv::to_x86_page(page))
-            .map(|(frame, flush)| (conv::from_x86_frame(frame), flush))
-            .map_err(|_| PageTableError::Simple(PageTableErrorKind::None))
+        let page = conv::to_x86_page(page);
+        let mut table = page::get_pagetable().lock();
+        let (frame, flush) = table
+            .unmap(page)
+            .map_err(|_| PageTableError::Simple(PageTableErrorKind::None))?;
+        // Frees the tables this left empty. The returned flush (`invlpg`) also drops the
+        // paging-structure cache entries for `page`.
+        // SAFETY: only this hierarchy references its tables, and the lock is held.
+        unsafe {
+            table.clean_up_addr_range(
+                Page::range_inclusive(page, page),
+                &mut FrameAllocView(frame_deallocator),
+            );
+        }
+        Ok((conv::from_x86_frame(frame), flush))
     }
 }
 
@@ -468,11 +491,11 @@ impl InterruptHandlerCapability for X86_64 {
 
 fn early_init(boot_info: &EarlyBootInfo<'_>) {
     let hhdm = boot_info.hhdm.expect("the bootloader provides an HHDM");
-    page::init_pagetable(hhdm);
     let memmap = boot_info
         .memmap
         .expect("the bootloader provides a memory map");
     frame::init_frame_alloc(&memmap, hhdm);
+    page::init_pagetable(hhdm, &mut frame::GlobalFrameAlloc);
     init_xmm();
 }
 

@@ -163,6 +163,7 @@ dependencies = [
  "kernel-types",
  "limine",
  "proptest",
+ "spin",
  "test-host",
 ]
 

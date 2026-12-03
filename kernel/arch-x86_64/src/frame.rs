@@ -13,6 +13,8 @@ use x86_64::structures::paging::{FrameAllocator, FrameDeallocator, PhysFrame, Si
 
 use crate::conv;
 
+/// Innermost lock: no other lock is taken while it is held. Mappers allocate through
+/// [`GlobalFrameAlloc`], which locks it per call.
 pub(crate) static FRAME_ALLOC: OnceCell<Mutex<LinkedListFrameAllocator>> = OnceCell::uninit();
 
 pub(crate) fn init_frame_alloc(memmap: &MemoryMap<'_>, hhdm: Hhdm) {
@@ -22,6 +24,21 @@ pub(crate) fn init_frame_alloc(memmap: &MemoryMap<'_>, hhdm: Hhdm) {
 pub(crate) fn get_frame_alloc<'a>()
 -> &'a Mutex<impl FrameAllocator<Size4KiB> + FrameDeallocator<Size4KiB>> {
     FRAME_ALLOC.get().expect("frame allocator not initialised")
+}
+
+/// The global frame allocator, locked for each frame only.
+pub(crate) struct GlobalFrameAlloc;
+
+unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAlloc {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        get_frame_alloc().lock().allocate_frame()
+    }
+}
+
+impl FrameDeallocator<Size4KiB> for GlobalFrameAlloc {
+    unsafe fn deallocate_frame(&mut self, frame: PhysFrame<Size4KiB>) {
+        unsafe { get_frame_alloc().lock().deallocate_frame(frame) };
+    }
 }
 
 pub(crate) struct LinkedListFrameAllocator {
@@ -582,8 +599,7 @@ mod ktests {
 
     /// The allocator owns all bootloader-reclaimable memory after core release, so no live page
     /// table may sit there.
-    // F-24: the kernel still runs on Limine's page tables, which live in that memory.
-    #[kernel_test(ignore)]
+    #[kernel_test]
     fn page_tables_reserved() {
         let tables = table_frames();
         let reclaimed: Vec<_> = tables
@@ -599,8 +615,7 @@ mod ktests {
         );
     }
 
-    // F-24: zeroing a reclaimed frame that holds a live page table resets the machine.
-    #[kernel_test(ignore, qemu_args = ["-m", "256M"], clean_after, timeout_ms = 120000)]
+    #[kernel_test(qemu_args = ["-m", "256M"], clean_after, timeout_ms = 120000)]
     fn exhaustion() {
         let mut frames = Vec::new();
         while let Some(frame) = X86_64::allocate() {
