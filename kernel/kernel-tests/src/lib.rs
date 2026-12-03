@@ -18,6 +18,19 @@ use core::{
 use early_log::early_println;
 use test_types::{Flags, Header, RUN_KEY, TestDescriptor, report::Event};
 
+#[cfg(all(feature = "coverage", target_os = "none"))]
+mod coverage;
+
+/// Writes this boot's coverage counters as one profraw through `write`, e.g. to a debug port.
+///
+/// Only with feature `coverage` on bare metal.
+#[cfg(all(feature = "coverage", target_os = "none"))]
+pub use coverage::dump as dump_coverage;
+
+/// Without coverage there is nothing to write.
+#[cfg(not(all(feature = "coverage", target_os = "none")))]
+pub fn dump_coverage(_write: fn(&[u8])) {}
+
 /// At the beginning of `.kernel_tests`.
 #[used]
 #[unsafe(link_section = ".kernel_tests.header")]

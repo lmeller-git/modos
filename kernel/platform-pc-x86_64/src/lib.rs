@@ -13,6 +13,7 @@ use core::fmt::Write;
 pub use ioapic::IoApicLine;
 pub use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
 use platform_interfaces::{
+    debug::DebugOutCapability,
     power::{ExitCode, ShutdownCapability},
     serial::{SerialWriteError, SerialWriterCapability},
 };
@@ -50,6 +51,25 @@ impl ShutdownCapability for PcX86_64 {
     fn restart() -> ! {
         todo!()
     }
+}
+
+/// QEMU's `isa-debugcon` port.
+#[cfg(feature = "qemu-platform")]
+const DEBUGCON_PORT: u16 = 0xe9;
+
+impl DebugOutCapability for PcX86_64 {
+    #[cfg(feature = "qemu-platform")]
+    fn write_debug(bytes: &[u8]) {
+        let mut port = x86_64::instructions::port::PortWriteOnly::<u8>::new(DEBUGCON_PORT);
+        for &byte in bytes {
+            // SAFETY: port 0xe9 is unassigned on a PC unless a debugcon claims it, so the
+            // write has no effect beyond that device.
+            unsafe { port.write(byte) };
+        }
+    }
+
+    #[cfg(not(feature = "qemu-platform"))]
+    fn write_debug(_: &[u8]) {}
 }
 
 impl SerialWriterCapability for PcX86_64 {

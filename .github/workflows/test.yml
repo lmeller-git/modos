@@ -4,7 +4,8 @@
 # - minimal: runs the test suite with the minimal versions of the dependencies that satisfy the
 #   requirements of this crate, and its dependencies
 # - os-check: runs the test suite on mac and windows
-# - coverage: runs the test suite and collects coverage information
+# - kernel: boots the in-kernel tests in QEMU under cargo-nextest
+# - coverage: runs the host and kernel test suites and collects coverage information
 # See check.yml for information about how the concurrency cancellation and workflow triggering works
 permissions:
   contents: read
@@ -91,6 +92,29 @@ jobs:
           tool: cargo-nextest
       - name: make test-host
         run: make test-host CARGO_FLAGS="--locked"
+  kernel:
+    # in-kernel tests: one QEMU boot per test under nextest (see testing/harness)
+    runs-on: ubuntu-latest
+    name: ubuntu / nightly / kernel tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
+        with:
+          submodules: true
+      # rust-toolchain.toml pins nightly and the kernel target
+      - name: Install nightly
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # branch=master
+        with:
+          toolchain: nightly
+          targets: x86_64-unknown-none
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # tag=v2.90.11
+        with:
+          tool: cargo-nextest
+      # fetches Limine and OVMF first
+      - name: make test-qemu-nextest
+        run: make test-qemu-nextest CARGO_FLAGS="--locked --profile ci"
   coverage:
     # use llvm-cov to build and collect coverage and outputs in a format that
     # is compatible with codecov.io
@@ -113,31 +137,39 @@ jobs:
     #   https://github.com/codecov/feedback/issues/112
     #
     # for lots of more discussion
+    #
+    # the kernel side boots QEMU; its minicov runtime is built with clang (preinstalled)
     runs-on: ubuntu-latest
-    name: ubuntu / stable / coverage
+    name: ubuntu / nightly / coverage
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # tag=v7.0.1
         with:
           submodules: true
-      - name: Install stable
+      # rust-toolchain.toml pins nightly; llvm-tools must match its LLVM
+      - name: Install nightly
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # branch=master
         with:
-          toolchain: stable
+          toolchain: nightly
+          targets: x86_64-unknown-none
           components: llvm-tools-preview
-      - name: cargo install cargo-llvm-cov
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
+      - name: cargo install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # tag=v2.90.11
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov,cargo-nextest
       - name: cargo generate-lockfile
         if: hashFiles('Cargo.lock') == ''
         run: cargo generate-lockfile
-      - name: cargo llvm-cov
-        run: cargo llvm-cov --locked --all-features --lib --lcov --output-path lcov.info
+      # host and kernel tests under nextest; writes target/coverage/{host,kernel}.lcov
+      - name: make coverage
+        run: make coverage CARGO_FLAGS="--locked --profile ci"
       - name: Record Rust version
         run: echo "RUST=$(rustc --version)" >> "$GITHUB_ENV"
       - name: Upload to codecov.io
         uses: codecov/codecov-action@v7
         with:
+          files: target/coverage/host.lcov,target/coverage/kernel.lcov
           fail_ci_if_error: true
           token: ${{ secrets.CODECOV_TOKEN }}
           env_vars: OS,RUST

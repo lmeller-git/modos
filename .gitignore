@@ -6,3 +6,4 @@
 *.hdd
 qemu.log
 __pycache__/
+*.profraw

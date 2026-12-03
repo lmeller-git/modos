@@ -4,7 +4,12 @@
 #![expect(clippy::std_instead_of_alloc, reason = "this is a std binary")]
 
 use core::time::Duration;
-use std::{collections::VecDeque, fs, path::PathBuf, process::ExitCode};
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -69,6 +74,10 @@ struct Args {
     /// Extra QEMU arguments, split at whitespace; e.g. `-enable-kvm -cpu host` or `-m 2G`.
     #[arg(long, env = "MODOS_QEMU_ARGS", default_value = "")]
     qemu_flags: String,
+    /// Coverage kernels dump a profraw per boot into this pattern's directory (cargo-llvm-cov
+    /// sets it).
+    #[arg(long, env = "LLVM_PROFILE_FILE")]
+    profile_file: Option<PathBuf>,
     /// Echo all serial output as it arrives.
     #[arg(long, short, visible_alias = "nocapture")]
     verbose: bool,
@@ -112,6 +121,11 @@ fn run(args: Args) -> Result<ExitCode> {
             .collect(),
         test_timeout: Duration::from_millis(args.timeout_ms),
         boot_timeout: Duration::from_millis(args.boot_timeout_ms),
+        profraw_dir: args
+            .profile_file
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned),
         verbose: args.verbose,
     };
     run_tests(&args, &config, &dir, &tests)

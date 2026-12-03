@@ -84,7 +84,16 @@ fn kernel_panic(info: &PanicInfo<'_>) -> ! {
     early_println!("Panic: {:?}", info);
     #[cfg(kernel_test)]
     kernel_tests::on_panic();
-    TargetPlatform::shutdown(ExitCode::Failure)
+    exit(ExitCode::Failure)
+}
+
+fn exit(code: ExitCode) -> ! {
+    #[cfg(kernel_test)]
+    {
+        use platform::interface::debug::DebugOutCapability;
+        kernel_tests::dump_coverage(TargetPlatform::write_debug);
+    }
+    TargetPlatform::shutdown(code)
 }
 
 #[global_allocator]

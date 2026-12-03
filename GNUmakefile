@@ -84,13 +84,15 @@ help:
 	@echo "  all          Build the bootable ISO (default target)"
 	@echo "  kernel       Compile the kernel ELF binary via cargo"
 	@echo "  check        Type-check / lint workspace targets for kernel target"
-	@echo "  clippy       Run clippy linter for kernel target"
+	@echo "  clippy       Run clippy for the kernel, kernel tests and host code"
 	@echo "  run          Build ISO and launch QEMU with UEFI"
 	@echo "  debug        Launch QEMU with GDB stub (-s -S)"
 	@echo "  test         Run all host unit tests and QEMU kernel tests"
 	@echo "  test-qemu    Run kernel tests inside QEMU (headless)"
+	@echo "  test-qemu-nextest  Run kernel tests under cargo-nextest, one boot per test"
 	@echo "  debug-test   Run kernel tests with GDB stub (-s -S), no timeouts"
 	@echo "  test-host    Run host-side unit tests with cargo-nextest"
+	@echo "  coverage     Host and kernel test coverage as lcov in target/coverage (cargo-llvm-cov)"
 	@echo "  clean        Remove cargo build directory and ISO artifacts"
 	@echo "  distclean    Remove build directory and downloaded limine/ovmf files"
 	@echo "  help         Show this usage text"
@@ -134,7 +136,8 @@ check:
 clippy:
 	cargo clippy $(KERNEL_ARGS)
 	cargo kclippy --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
-	cargo clippy -p harness --all-targets --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+	# Host code, including `#[cfg(test)]` modules and the harness.
+	cargo clippy --workspace --lib --tests --exclude $(KERNEL_PKG) --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
 
 .PHONY: doc
 doc:
@@ -201,6 +204,12 @@ test-qemu: $(KTEST_DEPS)
 	MODOS_QEMU_ARGS="$(KTEST_QEMUFLAGS)" \
 		cargo ktest --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS) -- $(KTEST_ARGS)
 
+# The same tests under nextest (`cargo knextest`): one boot per test, in parallel.
+.PHONY: test-qemu-nextest
+test-qemu-nextest: $(KTEST_DEPS)
+	MODOS_QEMU_ARGS="$(KTEST_QEMUFLAGS)" \
+		cargo knextest --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+
 # One test with a GDB stub on localhost:1234: make debug-test KTEST_ARGS="--exact <name>"
 # Every boot waits for GDB
 .PHONY: debug-test
@@ -216,6 +225,20 @@ test-host:
 
 .PHONY: test
 test: test-host test-qemu
+
+# Host unit tests and kernel tests under cargo-llvm-cov (>= 0.9), as one lcov file each.
+COV_DIR := $(CARGO_TARGET_DIR)/coverage
+
+.PHONY: coverage
+# Own build dir: instrumented binaries (incl. the harness) must not replace normal ones.
+coverage: export CARGO_LLVM_COV_TARGET_DIR = $(abspath $(CARGO_TARGET_DIR))/llvm-cov-target
+coverage: $(KTEST_DEPS)
+	cargo llvm-cov clean --workspace
+	CARGO_TARGET_APPLIES_TO_HOST=false cargo llvm-cov nextest --no-report --no-tests=pass $(HOST_TEST_SELECT) --lib --target $(HOST_TARGET) $(CARGO_FLAGS)
+	MODOS_QEMU_ARGS="$(KTEST_QEMUFLAGS)" cargo kcov $(CARGO_FLAGS)
+	mkdir -p $(COV_DIR)
+	cargo llvm-cov report --target $(HOST_TARGET) --lcov --output-path $(COV_DIR)/host.lcov
+	cargo llvm-cov report --target $(KERNEL_TARGET) --profile kernel-test --lcov --output-path $(COV_DIR)/kernel.lcov
 
 # ---------------------------------------------------------------------------
 # Housekeeping
