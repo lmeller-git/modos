@@ -104,6 +104,7 @@ dependencies = [
  "early-log",
  "irq-interfaces",
  "kernel-types",
+ "ktest",
  "mem-layout",
  "platform",
  "proptest",
@@ -344,6 +345,7 @@ version = "0.1.0"
 dependencies = [
  "arch",
  "kernel-types",
+ "ktest",
  "linked_list_allocator",
  "mem-layout",
  "proptest",
@@ -626,6 +628,7 @@ dependencies = [
  "irq-interfaces",
  "kernel-acpi",
  "kernel-types",
+ "ktest",
  "platform-interfaces",
  "proptest",
  "spin",

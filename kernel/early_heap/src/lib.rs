@@ -233,10 +233,46 @@ pub fn init(alloc: &SafeHeap) {
 
     for page in page_range {
         let frame = TargetArch::allocate().expect("out of memory mapping the heap");
-        let flags = PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::GLOBAL;
+        let flags =
+            PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::GLOBAL | PageFlags::NO_EXECUTE;
         unsafe { TargetArch::map_to_global(page, frame, flags) }
             .expect("the heap is mapped once")
             .flush();
     }
     unsafe { alloc.init(KERNEL_HEAP_START as *mut u8, KERNEL_HEAP_SIZE) };
+}
+
+#[cfg(kernel_test)]
+mod ktests {
+    extern crate alloc;
+
+    use alloc::{boxed::Box, vec};
+    use core::alloc::Layout;
+
+    use ktest::kernel_test;
+    use mem_layout::KERNEL_HEAP_SIZE;
+
+    /// Half the heap is one mapped, writable block.
+    #[kernel_test]
+    fn mapped() {
+        let mut block = vec![0u8; KERNEL_HEAP_SIZE / 2];
+        block[0] = 1;
+        *block.last_mut().expect("non-empty") = 1;
+        assert_eq!(block.iter().map(|&b| usize::from(b)).sum::<usize>(), 2);
+    }
+
+    /// The global allocator reports exhaustion instead of panicking.
+    #[kernel_test]
+    fn exhausted() {
+        let layout = Layout::from_size_align(KERNEL_HEAP_SIZE + 1, 8).expect("valid layout");
+        assert!(unsafe { alloc::alloc::alloc(layout) }.is_null());
+    }
+
+    #[kernel_test(should_panic)]
+    fn not_executable() {
+        let code = Box::new(0xc3u8);
+        // SAFETY: the box holds a single `ret`.
+        let call: extern "C" fn() = unsafe { core::mem::transmute(&raw const *code) };
+        call();
+    }
 }

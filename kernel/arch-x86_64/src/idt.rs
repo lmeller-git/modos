@@ -77,3 +77,51 @@ pub(crate) enum InterruptIndex {
     Error = 0x21,
     Spurious = 0xFF,
 }
+
+#[cfg(kernel_test)]
+mod ktests {
+    use core::hint::black_box;
+
+    use ktest::kernel_test;
+
+    use crate::apic::lapic::with_lapic;
+
+    /// Recurses until the stack runs into its guard page.
+    #[inline(never)]
+    #[expect(unconditional_recursion, reason = "ends in a fault")]
+    fn recurse(depth: u64) -> u64 {
+        let frame = black_box([depth; 64]);
+        recurse(depth + 1) + frame[0]
+    }
+
+    /// The page fault on the guard page cannot push its frame, so it escalates to a double fault,
+    /// which only survives on its IST stack (otherwise the machine resets).
+    #[kernel_test(should_panic)]
+    fn stack_overflow() {
+        black_box(recurse(0));
+    }
+
+    #[kernel_test(should_panic)]
+    fn general_protection() {
+        let non_canonical = 0x8000_0000_0000_0000 as *const u64;
+        unsafe { non_canonical.read_volatile() };
+    }
+
+    #[kernel_test(should_panic)]
+    fn breakpoint() {
+        unsafe { core::arch::asm!("int3") };
+    }
+
+    /// NMIs run on their own IST stack.
+    #[kernel_test(should_panic)]
+    #[expect(clippy::infinite_loop, reason = "the NMI handler panics")]
+    fn nmi() {
+        with_lapic(|lapic| unsafe {
+            let id = lapic.id();
+            lapic.send_nmi(id);
+        });
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+}

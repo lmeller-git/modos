@@ -67,6 +67,8 @@ pub(crate) mod frame;
 mod gdt;
 mod idt;
 mod irq;
+#[cfg(kernel_test)]
+mod ktest_util;
 pub(crate) mod mmio;
 pub(crate) mod page;
 mod stack;
@@ -579,3 +581,74 @@ fn page_table_flags(flags: arch_interfaces::mm::PageFlags) -> PageTableFlags {
 // `PageFlags` uses the hardware bit layout, so the conversion keeps every bit.
 const _: () =
     assert!(PageTableFlags::from_bits(arch_interfaces::mm::PageFlags::all().bits()).is_some());
+
+#[cfg(kernel_test)]
+mod ktests {
+    use alloc::{collections::BTreeSet, vec::Vec};
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use arch_interfaces::cpu::CpuDataCapability;
+    use core_local::CLSAtomic;
+    use kernel_types::cpu::CpuId;
+    use ktest::kernel_test;
+
+    use crate::{BOOTDATA, X86_64, apic};
+
+    const CPUS: usize = 3;
+    const TEMPLATE: usize = 0x5eed;
+
+    #[core_local::core_local(remote)]
+    static PROBE: CLSAtomic<AtomicUsize> = CLSAtomic::new(AtomicUsize::new(TEMPLATE));
+
+    #[kernel_test(cpus = 3)]
+    fn cpu_table() {
+        assert_eq!(X86_64::cpu_count().get(), CPUS);
+        assert!(X86_64::cpus().eq((0..CPUS).map(CpuId::new)));
+
+        let me = X86_64::my_cpu();
+        assert!(me.is_bsp);
+        assert_eq!(me.logical_id, CpuId::new(0));
+        assert_eq!(me.hw_id, apic::cpuid::initial_apic_id());
+
+        let cpus = &BOOTDATA
+            .get()
+            .and_then(|info| info.mp_info.as_ref())
+            .expect("an MP response")
+            .cpus;
+        assert_eq!(cpus.len(), CPUS);
+        assert_eq!(cpus.iter().filter(|cpu| cpu.is_bsp).count(), 1);
+        let hw_ids: BTreeSet<u32> = cpus.iter().map(|cpu| cpu.hw_id).collect();
+        assert_eq!(hw_ids.len(), CPUS);
+        assert!(
+            cpus.iter()
+                .enumerate()
+                .all(|(i, cpu)| cpu.logical_id == CpuId::new(i))
+        );
+    }
+
+    /// Every core has its own copy of the `.cpu_local` template, published to the others.
+    #[kernel_test(cpus = 3)]
+    fn core_local_blocks() {
+        let bases: Vec<*const ()> = X86_64::cpus()
+            .map(|cpu| X86_64::public_data_base_of(cpu).expect("every core published its block"))
+            .collect();
+        assert_eq!(bases.iter().collect::<BTreeSet<_>>().len(), CPUS);
+        assert_eq!(bases[0], X86_64::public_data_base());
+        assert_eq!(X86_64::public_data_base_of(CpuId::new(CPUS)), None);
+        assert!(PROBE.on(CpuId::new(CPUS)).is_none());
+
+        assert!(core::ptr::eq(
+            PROBE.local(),
+            PROBE.on(CpuId::new(0)).expect("online")
+        ));
+        PROBE.local().store(1, Ordering::Relaxed);
+        for cpu in 1..CPUS {
+            let probe = PROBE.on(CpuId::new(cpu)).expect("online");
+            assert_eq!(
+                probe.load(Ordering::Relaxed),
+                TEMPLATE,
+                "cpu {cpu} shares the BSP's copy"
+            );
+        }
+    }
+}
