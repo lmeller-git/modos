@@ -16,7 +16,7 @@ MODOS_OVMF_VARS = { value = "ovmf/ovmf-vars-x86_64.fd", relative = true }
 # In-kernel tests: `cargo ktest [-- FILTER --exact --list ...]`; cargo hands the test image to
 # the runner. The cfg goes through target rustflags, since cargo resolves the kernel's
 # `cfg(kernel_test)` dependencies with those, not with profile rustflags. `kclippy` lints the
-# same build; keep the two in sync.
+# same build, `knextest` runs it one boot per test, `kcov` adds coverage; keep them in sync.
 ktest = [
   "test", "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none", "--profile", "kernel-test",
   "--config", "target.x86_64-unknown-none.rustflags = ['--cfg', 'kernel_test']",
@@ -24,4 +24,18 @@ ktest = [
 kclippy = [
   "clippy", "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none", "--profile", "kernel-test",
   "--config", "target.x86_64-unknown-none.rustflags = ['--cfg', 'kernel_test']",
+]
+# nextest's own `--profile` is a nextest profile, so the cargo one is `--cargo-profile`.
+knextest = [
+  "nextest", "run", "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none", "--cargo-profile", "kernel-test",
+  "--config", "target.x86_64-unknown-none.rustflags = ['--cfg', 'kernel_test']",
+]
+# Kernel test coverage into cargo-llvm-cov's profraw dir (>= 0.9; needs clang for minicov).
+# The `kernel-tests/coverage` feature and `-Zno-profiler-runtime` only work together. Report with
+# `cargo llvm-cov report --target x86_64-unknown-none --profile kernel-test`. Prefer
+# `make coverage`: it sets a separate CARGO_LLVM_COV_TARGET_DIR, which this alias cannot.
+kcov = [
+  "llvm-cov", "nextest", "--no-report", "-p", "kernel", "--bin", "kernel", "--features", "kernel-tests/coverage",
+  "--target", "x86_64-unknown-none", "--cargo-profile", "kernel-test",
+  "--config", "target.x86_64-unknown-none.rustflags = ['--cfg', 'kernel_test', '-Zno-profiler-runtime']",
 ]

@@ -10,9 +10,16 @@ documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Coverage counters for `dump_coverage`. Needs `-Cinstrument-coverage -Zno-profiler-runtime`.
+coverage = ["dep:minicov"]
+
 [dependencies]
 early-log = { path = "../early-log" }
 test-types = { path = "../../testing/test-types" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+minicov = { version = "0.3.9", default-features = false, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

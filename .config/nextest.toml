@@ -4,3 +4,11 @@ fail-fast = false
 [profile.ci]
 fail-fast = false
 retries = 0
+
+[test-groups]
+qemu = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = "package(kernel) & kind(bin)"
+test-group = "qemu"
+slow-timeout = { period = "60s", terminate-after = 3 }

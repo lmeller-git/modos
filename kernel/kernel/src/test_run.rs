@@ -5,10 +5,7 @@ use core::hint::spin_loop;
 use arch::interface::cpu::CpuDataCapability;
 use boot::LateBootInfo;
 use kernel_tests::Plan;
-use platform::{
-    TargetPlatform,
-    interface::power::{ExitCode, ShutdownCapability},
-};
+use platform::interface::power::ExitCode;
 use spin::Once;
 use test_types::RUN_KEY;
 
@@ -32,7 +29,7 @@ pub(crate) fn core_main() -> ! {
     PLAN.get()
         .expect("test plan is prepared before core release")
         .run();
-    TargetPlatform::shutdown(ExitCode::Success)
+    crate::exit(ExitCode::Success)
 }
 
 /// Checks the runner itself: results, panics and faults must reach the harness.

@@ -30,6 +30,8 @@ pub(crate) struct Config {
     pub(crate) extra_args: Vec<String>,
     pub(crate) test_timeout: Duration,
     pub(crate) boot_timeout: Duration,
+    /// Where each boot's coverage profraw goes, if collected.
+    pub(crate) profraw_dir: Option<PathBuf>,
     /// Echo serial output while it arrives.
     pub(crate) verbose: bool,
 }
@@ -109,8 +111,18 @@ impl BootDir {
 pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch) -> Result<Report> {
     let range = &batch.range;
     dir.write_config(&format!("{}={}..{}", RUN_KEY, range.start, range.end))?;
-    let mut child = dir
-        .command(config, batch.cpus)
+    let mut command = dir.command(config, batch.cpus);
+    let profraw = config
+        .profraw_dir
+        .as_deref()
+        .map(profraw_file)
+        .transpose()?;
+    if let Some(profraw) = &profraw {
+        command
+            .arg("-debugcon")
+            .arg(format!("file:{}", profraw.display()));
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -121,10 +133,8 @@ pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch)
     let mut session = Session::new(tests, batch.clone());
     let mut deadline = Instant::now() + config.boot_timeout;
     let mut running = None;
+    // The kernel shuts down by itself after its last verdict, once coverage is dumped.
     let end = loop {
-        if session.finished() {
-            break stop(&mut child, End::Exited)?;
-        }
         let timeout = deadline.saturating_duration_since(Instant::now());
         match lines.recv_timeout(timeout) {
             Ok(line) => {
@@ -145,22 +155,38 @@ pub(crate) fn run(config: &Config, dir: &BootDir, tests: &[Test], batch: &Batch)
                     deadline = Instant::now() + limit;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => break stop(&mut child, |_| End::TimedOut)?,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                child.kill()?;
+                child.wait()?;
+                break End::TimedOut;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 break End::Exited(child.wait()?.code());
             }
         }
     };
+    if let Some(profraw) = profraw {
+        remove_if_empty(&profraw)?;
+    }
     Ok(session.end(end))
 }
 
-/// Kills QEMU if it still runs.
-fn stop(child: &mut Child, end: impl FnOnce(Option<i32>) -> End) -> Result<End> {
-    if let Some(status) = child.try_wait()? {
-        return Ok(end(status.code()));
+/// A fresh `.profraw` path in `dir`, unique across concurrent harnesses.
+fn profraw_file(dir: &Path) -> Result<PathBuf> {
+    let file = tempfile::Builder::new()
+        .prefix("modos-kernel-")
+        .suffix(".profraw")
+        .tempfile_in(dir)
+        .with_context(|| format!("creating a profraw file in {}", dir.display()))?;
+    Ok(file.into_temp_path().keep()?)
+}
+
+/// A boot that ended before its dump leaves an empty file, which llvm-profdata rejects.
+fn remove_if_empty(profraw: &Path) -> Result<()> {
+    if fs::metadata(profraw)?.len() == 0 {
+        fs::remove_file(profraw)?;
     }
-    child.kill()?;
-    Ok(end(child.wait()?.code()))
+    Ok(())
 }
 
 /// Lines from stdout and stderr; disconnects once both close.
