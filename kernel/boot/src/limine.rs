@@ -14,6 +14,7 @@ use limine::{
     paging,
     request::{
         BootloaderInfoRequest,
+        ExecutableCmdlineRequest,
         FramebufferRequest,
         HhdmRequest,
         MemmapRequest,
@@ -28,6 +29,7 @@ use crate::{
     BootLoaderInfo,
     EarlyBootInfo,
     LateBootInfo,
+    cmdline::Cmdline,
     memmap::MemoryMap,
     mp::{CpuEntry, CpuTable, MpBootInfo},
 };
@@ -46,6 +48,10 @@ const REVISION: u64 = BaseRevision::MAX_SUPPORTED;
 #[used]
 #[unsafe(link_section = ".requests")]
 static BOOT_INFO: BootloaderInfoRequest = BootloaderInfoRequest::new();
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static CMDLINE_REQUEST: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -107,6 +113,10 @@ pub(crate) fn build_early_bootinfo<'a>() -> EarlyBootInfo<'a> {
         MemoryMap::new(entries)
     });
 
+    let cmdline = CMDLINE_REQUEST
+        .response()
+        .map(|response| Cmdline::new(response.cmdline()));
+
     let tsc_hz = TSC_REQUEST.response().map(|r| r.frequency);
 
     let hhdm = HHDM_REQUEST.response().and_then(|response| {
@@ -125,6 +135,7 @@ pub(crate) fn build_early_bootinfo<'a>() -> EarlyBootInfo<'a> {
         rsdp,
         memmap,
         tsc_hz,
+        cmdline,
     }
 }
 
@@ -171,6 +182,7 @@ pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInf
         memmap: early_boot.memmap.map(|memmap| memmap.regions().collect()),
         mp_info,
         tsc_hz: early_boot.tsc_hz,
+        cmdline: early_boot.cmdline.map(Cmdline::leak),
     }
 }
 

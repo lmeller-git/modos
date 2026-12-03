@@ -12,8 +12,9 @@ INTERFACES = {"arch-interfaces", "platform-interfaces", "irq-interfaces", "boot"
 # Shared data types: anyone may depend on them, they depend on no workspace crate.
 LEAVES = {"kernel-types"}
 FACADES = {"arch": "arch-interfaces", "platform": "platform-interfaces"}
-# Concrete backend -> the only crates that may depend on it.
+# Concrete backend (or the in-kernel test runner) -> the only crates that may depend on it.
 IMPLEMENTATIONS = {
+    "kernel-tests": {"kernel"},
     "arch-x86_64": {"arch"},
     "platform-pc-x86_64": {"platform"},
     # x86 register helpers shared with `core_local`'s gs-base access.
@@ -23,6 +24,10 @@ IMPLEMENTATIONS = {
 BINARY = "kernel"
 # Host test helpers: dev-dependency only.
 TEST_ONLY = {"test-host"}
+# Test table and report protocol, shared by kernel and harness: depends on neither.
+TEST_PROTOCOL = {"test-types", "test-gen"}
+# Host-only tools: read kernel images, never link into them.
+HOST_TOOLS = {"harness"}
 
 
 def workspace_edges():
@@ -53,6 +58,12 @@ def violations(edges):
             if dep in IMPLEMENTATIONS and crate not in IMPLEMENTATIONS[dep]:
                 allowed = ", ".join(sorted(IMPLEMENTATIONS[dep]))
                 found.append(f"{crate} depends on {dep}, only {allowed} may")
+            if dep in HOST_TOOLS:
+                found.append(f"{crate} depends on the host tool {dep}")
+            if crate in HOST_TOOLS and dep not in TEST_PROTOCOL:
+                found.append(f"host tool {crate} depends on kernel crate {dep}")
+            if crate in TEST_PROTOCOL and dep not in TEST_PROTOCOL:
+                found.append(f"test protocol crate {crate} depends on {dep}")
             if crate in LEAVES:
                 found.append(f"leaf crate {crate} depends on workspace crate {dep}")
             if crate in INTERFACES and dep not in INTERFACES | LEAVES:

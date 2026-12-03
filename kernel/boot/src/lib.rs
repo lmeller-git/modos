@@ -7,10 +7,12 @@ use alloc::boxed::Box;
 use kernel_types::{addr::PhysAddr, hhdm::Hhdm};
 
 use crate::{
+    cmdline::Cmdline,
     memmap::{MemoryMap, Region},
     mp::MpBootInfo,
 };
 
+pub mod cmdline;
 #[cfg(feature = "limine")]
 mod limine;
 pub mod memmap;
@@ -30,6 +32,7 @@ pub struct EarlyBootInfo<'a> {
     pub rsdp: Option<PhysAddr>,
     pub memmap: Option<MemoryMap<'a>>,
     pub tsc_hz: Option<u64>,
+    pub cmdline: Option<Cmdline<'a>>,
 }
 
 impl<'a> EarlyBootInfo<'a> {
@@ -45,6 +48,7 @@ pub struct LateBootInfo {
     pub memmap: Option<Box<[Region]>>,
     pub mp_info: Option<MpBootInfo>,
     pub tsc_hz: Option<u64>,
+    pub cmdline: Option<Cmdline<'static>>,
 }
 
 pub fn build_bootinfo<'a>() -> EarlyBootInfo<'a> {

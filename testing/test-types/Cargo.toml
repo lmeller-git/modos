@@ -1,0 +1,26 @@
+[package]
+name = "test-types"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+macros = ["dep:test-gen"]
+
+[dependencies]
+bitflags.workspace = true
+test-gen = { path = "../test-gen", optional = true }
+zerocopy = { version = "0.8.66", features = ["derive"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+test-host = { path = "../../kernel/test-host" }
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "kernel-tests"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+early-log = { path = "../early-log" }
+test-types = { path = "../../testing/test-types" }
+
+[dev-dependencies]
+proptest = { workspace = true }
+test-host = { path = "../test-host" }
+
+[lints]
+workspace = true

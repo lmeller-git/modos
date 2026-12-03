@@ -1,0 +1,30 @@
+[package]
+name = "harness"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+test-types = { path = "../test-types" }
+object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+tempfile = "3.27"
+anyhow = "1.0"
+
+[dev-dependencies]
+proptest = { workspace = true }
+test-host = { path = "../../kernel/test-host" }
+
+[lints]
+workspace = true
+
+# Raises a floor for `-Zminimal-versions` only (never built): clap's minimal `anstream` takes
+# `is_terminal_polyfill` 1.48, whose rustix 0.36 no longer builds on nightly. 1.70 wraps std.
+[target.'cfg(any())'.dependencies]
+is_terminal_polyfill = { version = "1.70", optional = true }

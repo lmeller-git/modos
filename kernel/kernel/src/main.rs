@@ -4,14 +4,9 @@
 extern crate alloc;
 
 use alloc::string::String;
-#[cfg(not(test))]
-use core::panic::PanicInfo;
-use core::{hint::spin_loop, str::FromStr};
+use core::{panic::PanicInfo, str::FromStr};
 
-use arch::interface::{
-    cpu::{CpuDataCapability, SmpCapability},
-    init::InitCapability,
-};
+use arch::interface::{cpu::SmpCapability, init::InitCapability};
 use early_log::early_println;
 use kernel_types::cpu::CpuId;
 use platform::{
@@ -21,6 +16,10 @@ use platform::{
 
 #[cfg(target_arch = "x86_64")]
 mod i8042;
+#[cfg(kernel_test)]
+mod test_run;
+#[cfg(kernel_test)]
+use test_run::core_main;
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn _start() -> ! {
@@ -47,13 +46,21 @@ unsafe extern "C" fn _start() -> ! {
     #[cfg(target_arch = "x86_64")]
     i8042::init();
 
+    #[cfg(kernel_test)]
+    test_run::init(&late_info);
+
     arch::TargetArch::core_release(init_once, late_info, core_main)
 }
 
 #[core_local::core_local]
 static CORE_ID: CpuId = CpuId::new(0);
 
+#[cfg(not(kernel_test))]
 fn core_main() -> ! {
+    use core::hint::spin_loop;
+
+    use arch::interface::cpu::CpuDataCapability;
+
     let cpu = arch::TargetArch::my_cpu();
     early_println!("Hello from cpu {:?}", cpu);
 
@@ -72,10 +79,11 @@ fn core_main() -> ! {
     TargetPlatform::shutdown(ExitCode::Success)
 }
 
-#[cfg(not(test))]
 #[panic_handler]
 fn kernel_panic(info: &PanicInfo<'_>) -> ! {
     early_println!("Panic: {:?}", info);
+    #[cfg(kernel_test)]
+    kernel_tests::on_panic();
     TargetPlatform::shutdown(ExitCode::Failure)
 }
 

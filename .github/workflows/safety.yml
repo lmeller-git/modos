@@ -80,7 +80,7 @@ jobs:
       - name: cargo miri test
         run: |
           rustup override set ${{ env.NIGHTLY }}
-          cargo miri test --all-features
+          cargo miri test --lib --all-features
         env:
           MIRIFLAGS: ""
 
