@@ -23,3 +23,8 @@ test-host = { path = "../../kernel/test-host" }
 
 [lints]
 workspace = true
+
+# Raises a floor for `-Zminimal-versions` only (never built): clap's minimal `anstream` takes
+# `is_terminal_polyfill` 1.48, whose rustix 0.36 no longer builds on nightly. 1.70 wraps std.
+[target.'cfg(any())'.dependencies]
+is_terminal_polyfill = { version = "1.70", optional = true }
