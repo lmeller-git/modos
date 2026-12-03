@@ -14,6 +14,8 @@ use crate::{Header, TestConfig};
 pub struct RawDescriptor {
     name_addr: U64,
     name_len: U64,
+    qemu_args_addr: U64,
+    qemu_args_len: U64,
     pub config: TestConfig,
     // The kernel aligns `entry` to 8 and an unaligned type gets no implicit padding.
     _padding: u8,
@@ -33,6 +35,9 @@ const _: () = {
     assert!(STRIDE == size_of::<TestDescriptor>());
     assert!(offset_of!(RawDescriptor, name_addr) == name + offset_of!(RawStr, ptr));
     assert!(offset_of!(RawDescriptor, name_len) == name + offset_of!(RawStr, len));
+    let args = offset_of!(TestDescriptor, qemu_args);
+    assert!(offset_of!(RawDescriptor, qemu_args_addr) == args + offset_of!(RawStr, ptr));
+    assert!(offset_of!(RawDescriptor, qemu_args_len) == args + offset_of!(RawStr, len));
     assert!(offset_of!(RawDescriptor, config) == offset_of!(TestDescriptor, config));
     assert!(offset_of!(RawDescriptor, entry_addr) == offset_of!(TestDescriptor, entry));
 };
@@ -45,6 +50,15 @@ impl RawDescriptor {
 
     pub fn name_len(&self) -> u64 {
         self.name_len.get()
+    }
+
+    /// Virtual address of the encoded QEMU arguments (see [`crate::qemu_args`]).
+    pub fn qemu_args_addr(&self) -> u64 {
+        self.qemu_args_addr.get()
+    }
+
+    pub fn qemu_args_len(&self) -> u64 {
+        self.qemu_args_len.get()
     }
 }
 
@@ -116,10 +130,13 @@ mod tests {
         out
     }
 
-    fn descriptor(name_addr: u64, name_len: u64, config: TestConfig) -> RawDescriptor {
+    /// `name` and `args` are `(addr, len)` pairs.
+    fn descriptor(name: (u64, u64), args: (u64, u64), config: TestConfig) -> RawDescriptor {
         RawDescriptor {
-            name_addr: U64::new(name_addr),
-            name_len: U64::new(name_len),
+            name_addr: U64::new(name.0),
+            name_len: U64::new(name.1),
+            qemu_args_addr: U64::new(args.0),
+            qemu_args_len: U64::new(args.1),
             config,
             _padding: 0,
             entry_addr: U64::new(0),
@@ -155,8 +172,8 @@ mod tests {
             fn valid(
                 offset in 0usize..8,
                 descriptors in proptest::collection::vec(
-                    (any::<u64>(), any::<u64>(), test_config())
-                        .prop_map(|(addr, len, config)| descriptor(addr, len, config)),
+                    (any::<(u64, u64)>(), any::<(u64, u64)>(), test_config())
+                        .prop_map(|(name, args, config)| descriptor(name, args, config)),
                     0..6,
                 ),
             ) {
@@ -167,7 +184,7 @@ mod tests {
 
         #[test]
         fn rejects() {
-            let one = [descriptor(0, 1, TestConfig::new())];
+            let one = [descriptor((0, 1), (0, 0), TestConfig::new())];
             let good = section(0, Header::CURRENT, &one);
             let with = |header: Header| section(0, header, &one);
 

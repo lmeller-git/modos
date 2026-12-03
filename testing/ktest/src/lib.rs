@@ -36,7 +36,7 @@ pub const RUN_KEY: &str = "test.run";
 pub const SECTION: &str = ".kernel_tests";
 
 pub const MAGIC: [u8; 8] = *b"MODOSTST";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// First entry of the test section; lets the harness reject a table it cannot read.
 ///
@@ -85,6 +85,17 @@ impl RawStr {
         // SAFETY: `new` is the only constructor and took these from a `&'static str`.
         unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.ptr, self.len)) }
     }
+}
+
+/// Separates the extra QEMU arguments of a test in its encoded [`TestDescriptor`] string.
+pub const QEMU_ARG_SEPARATOR: char = '\0';
+
+/// The arguments of an encoded `qemu_args` string: joined by [`QEMU_ARG_SEPARATOR`], none if empty.
+pub fn qemu_args(encoded: &str) -> impl Iterator<Item = &str> {
+    (!encoded.is_empty())
+        .then(|| encoded.split(QEMU_ARG_SEPARATOR))
+        .into_iter()
+        .flatten()
 }
 
 /// Test options that are switches.
@@ -170,14 +181,22 @@ impl TestConfig {
 #[repr(C)]
 pub struct TestDescriptor {
     name: RawStr,
+    /// Extra QEMU arguments, encoded for [`qemu_args`].
+    qemu_args: RawStr,
     config: TestConfig,
     entry: fn(),
 }
 
 impl TestDescriptor {
-    pub const fn new(name: &'static str, config: TestConfig, entry: fn()) -> Self {
+    pub const fn new(
+        name: &'static str,
+        qemu_args: &'static str,
+        config: TestConfig,
+        entry: fn(),
+    ) -> Self {
         Self {
             name: RawStr::new(name),
+            qemu_args: RawStr::new(qemu_args),
             config,
             entry,
         }
@@ -185,6 +204,11 @@ impl TestDescriptor {
 
     pub const fn name(&self) -> &'static str {
         self.name.as_str()
+    }
+
+    /// Extra QEMU arguments the harness boots this test with, after its defaults.
+    pub fn qemu_args(&self) -> impl Iterator<Item = &'static str> {
+        qemu_args(self.qemu_args.as_str())
     }
 
     pub const fn config(&self) -> &TestConfig {
@@ -201,7 +225,31 @@ impl TestDescriptor {
 const _: () = {
     assert!(size_of::<Header>() == 16);
     assert!(size_of::<TestConfig>() == 7);
-    assert!(size_of::<TestDescriptor>() == 32);
+    assert!(size_of::<TestDescriptor>() == 48);
     // Descriptors follow the header without a gap.
     assert!(size_of::<Header>().is_multiple_of(align_of::<TestDescriptor>()));
 };
+
+#[cfg(test)]
+mod tests {
+    mod qemu_args {
+        use alloc::{string::String, vec::Vec};
+
+        use proptest::prelude::*;
+        use test_host::config;
+
+        use crate::{QEMU_ARG_SEPARATOR, qemu_args};
+
+        proptest! {
+            #![proptest_config(config())]
+
+            /// Decodes what `#[kernel_test(qemu_args = [..])]` encodes: non-empty args without
+            /// the separator, joined by it.
+            #[test]
+            fn decode(args in proptest::collection::vec("[^\\x00]{1,8}", 0..5)) {
+                let encoded = args.join(&String::from(QEMU_ARG_SEPARATOR));
+                prop_assert_eq!(qemu_args(&encoded).collect::<Vec<_>>(), args);
+            }
+        }
+    }
+}

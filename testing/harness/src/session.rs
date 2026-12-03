@@ -1,6 +1,6 @@
 //! Turns the serial output of one boot into test results.
 
-use test_types::{Flags, report::Event};
+use ktest::{Flags, report::Event};
 
 use crate::{elf::Test, plan::Batch};
 
@@ -164,9 +164,10 @@ impl<'a> Session<'a> {
 mod tests {
     use core::ops::Range;
 
-    use test_types::TestConfig;
+    use ktest::TestConfig;
 
     use super::*;
+    use crate::plan::Machine;
 
     /// Feeds `lines` to a boot of `range` of four tests; `should_panic` lists the flagged ones.
     fn run(range: Range<usize>, should_panic: &[usize], lines: &[&str], end: End) -> Report {
@@ -180,10 +181,20 @@ mod tests {
                 Test {
                     name: format!("t{index}"),
                     config: TestConfig::new().with_flags(flags),
+                    qemu_args: Vec::new(),
                 }
             })
             .collect();
-        let mut session = Session::new(&tests, Batch { range, cpus: 1 });
+        let mut session = Session::new(
+            &tests,
+            Batch {
+                range,
+                machine: Machine {
+                    cpus: 1,
+                    qemu_args: Vec::new(),
+                },
+            },
+        );
         for line in lines {
             session.line(line);
         }

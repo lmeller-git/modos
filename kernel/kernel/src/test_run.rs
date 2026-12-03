@@ -5,9 +5,9 @@ use core::hint::spin_loop;
 use arch::interface::cpu::CpuDataCapability;
 use boot::LateBootInfo;
 use kernel_tests::Plan;
+use ktest::RUN_KEY;
 use platform::interface::power::ExitCode;
 use spin::Once;
-use test_types::RUN_KEY;
 
 /// Global test execution plan for this boot.
 static PLAN: Once<Plan> = Once::new();
@@ -36,7 +36,23 @@ pub(crate) fn core_main() -> ! {
 mod tests {
     use alloc::vec::Vec;
 
-    use test_types::kernel_test;
+    use ktest::kernel_test;
+
+    /// CPUID.1:ECX.POPCNT, which `-cpu` decides.
+    fn has_popcnt() -> bool {
+        core::arch::x86_64::__cpuid(1).ecx & (1 << 23) != 0
+    }
+
+    // Opposite settings, so one of them differs from the default `-cpu`.
+    #[kernel_test(qemu_args = ["-cpu", "max,+popcnt"])]
+    fn qemu_args_on() {
+        assert!(has_popcnt());
+    }
+
+    #[kernel_test(qemu_args = ["-cpu", "max,-popcnt"])]
+    fn qemu_args_off() {
+        assert!(!has_popcnt());
+    }
 
     #[kernel_test]
     fn heap_basic() {
