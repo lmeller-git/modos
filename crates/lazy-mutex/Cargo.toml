@@ -1,0 +1,30 @@
+[package]
+name = "lazy-mutex"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Mutex whose value can be updated without taking the lock, by queueing typed operations."
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["nblf-queue"]
+nblf-queue = ["dep:nblf-queue"]
+alloc = ["nblf-queue", "nblf-queue/alloc", "nblf-queue/pool"]
+atomic-fallback = ["nblf-queue?/atomic-fallback"]
+
+[dependencies]
+lock_api = "0.5.0"
+nblf-queue = { version = "0.4.1", default-features = false, optional = true }
+
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle = "0.9"

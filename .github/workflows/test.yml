@@ -1,6 +1,6 @@
 # This is the main CI workflow that runs the test suite on all pushes to main and all pull requests.
 # It runs the following jobs:
-# - required: runs the test suite on ubuntu with stable and beta rust toolchains
+# - required: runs the test suite and the doc examples of crates/ on ubuntu with stable and beta rust toolchains
 # - minimal: runs the test suite with the minimal versions of the dependencies that satisfy the
 #   requirements of this crate, and its dependencies
 # - os-check: runs the test suite on mac and windows
@@ -45,6 +45,8 @@ jobs:
           tool: cargo-nextest
       - name: make test-host
         run: make test-host CARGO_FLAGS="--locked"
+      - name: make test-doc
+        run: make test-doc CARGO_FLAGS="--locked"
   minimal:
     # This action chooses the oldest version of the dependencies permitted by Cargo.toml to ensure
     # that this crate is compatible with the minimal version that this crate and its dependencies

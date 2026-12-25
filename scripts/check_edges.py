@@ -7,6 +7,7 @@ Only normal and build dependencies count; dev-dependencies may reach anywhere.
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 INTERFACES = {"arch-interfaces", "platform-interfaces", "irq-interfaces", "boot"}
 # Shared data types: anyone may depend on them, they depend on no workspace crate.
@@ -20,6 +21,8 @@ IMPLEMENTATIONS = {
     # x86 register helpers shared with `core_local`'s gs-base access.
     "arch-x86_64-primitives": {"arch-x86_64", "core_local"},
 }
+# Every crate in here is a standalone utility: a leaf, like `LEAVES`.
+STANDALONE_DIR = Path(__file__).resolve().parent.parent / "crates"
 # The composition root. Nothing may depend on it.
 BINARY = "kernel"
 # Host test helpers: dev-dependency only.
@@ -30,14 +33,17 @@ TEST_PROTOCOL = {"ktest", "test-gen"}
 HOST_TOOLS = {"harness"}
 
 
-def workspace_edges():
+def workspace_packages():
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
-    packages = json.loads(out)["packages"]
+    return json.loads(out)["packages"]
+
+
+def workspace_edges(packages):
     names = {p["name"] for p in packages}
     return {
         p["name"]: {
@@ -47,7 +53,12 @@ def workspace_edges():
     }
 
 
-def violations(edges):
+def standalone_crates(packages):
+    return {p["name"] for p in packages if STANDALONE_DIR in Path(p["manifest_path"]).parents}
+
+
+def violations(edges, standalone=frozenset()):
+    leaves = LEAVES | standalone
     found = []
     for crate, deps in sorted(edges.items()):
         for dep in sorted(deps):
@@ -64,15 +75,15 @@ def violations(edges):
                 found.append(f"host tool {crate} depends on kernel crate {dep}")
             if crate in TEST_PROTOCOL and dep not in TEST_PROTOCOL:
                 found.append(f"test protocol crate {crate} depends on {dep}")
-            if crate in LEAVES:
+            if crate in leaves:
                 found.append(f"leaf crate {crate} depends on workspace crate {dep}")
-            if crate in INTERFACES and dep not in INTERFACES | LEAVES:
+            if crate in INTERFACES and dep not in INTERFACES | leaves:
                 found.append(f"interface crate {crate} depends on non-interface crate {dep}")
         if crate in FACADES:
             extra = (
                 deps
                 - {FACADES[crate]}
-                - LEAVES
+                - leaves
                 - {i for i, users in IMPLEMENTATIONS.items() if crate in users}
             )
             for dep in sorted(extra):
@@ -81,7 +92,8 @@ def violations(edges):
 
 
 def main():
-    found = violations(workspace_edges())
+    packages = workspace_packages()
+    found = violations(workspace_edges(packages), standalone_crates(packages))
     for line in found:
         print(f"edge violation: {line}")
     return 1 if found else 0

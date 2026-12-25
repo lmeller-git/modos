@@ -1,6 +1,6 @@
 import unittest
 
-from check_edges import violations
+from check_edges import STANDALONE_DIR, standalone_crates, violations
 
 
 class Violations(unittest.TestCase):
@@ -19,6 +19,19 @@ class Violations(unittest.TestCase):
             "harness": {"ktest"},
         }
         self.assertEqual(violations(edges), [])
+
+    def test_standalone(self):
+        packages = [
+            {"name": "util", "manifest_path": str(STANDALONE_DIR / "util" / "Cargo.toml")},
+            {"name": "irq", "manifest_path": str(STANDALONE_DIR.parent / "kernel/irq/Cargo.toml")},
+        ]
+        standalone = standalone_crates(packages)
+        self.assertEqual(standalone, {"util"})
+        self.assertEqual(violations({"irq-interfaces": {"util"}}, standalone), [])
+        self.assertEqual(
+            violations({"util": {"kernel-types"}}, standalone),
+            ["leaf crate util depends on workspace crate kernel-types"],
+        )
 
     def test_each_rule_fires(self):
         cases = {
