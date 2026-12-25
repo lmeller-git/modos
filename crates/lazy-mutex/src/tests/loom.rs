@@ -136,14 +136,14 @@ mod static_queue {
     }
 }
 
-#[cfg(feature = "nblf-queue")]
+#[cfg(feature = "alloc")]
 mod pooled {
-    use nblf_queue::PooledStaticQueue;
+    use nblf_queue::PooledQueue;
 
     use super::*;
 
     #[test]
     fn submit_impl() {
-        submit(PooledStaticQueue::<_, 2>::new);
+        submit(|| PooledQueue::new(2));
     }
 }

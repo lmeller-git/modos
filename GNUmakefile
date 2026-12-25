@@ -33,6 +33,11 @@ HOST_TEST_EXCLUDE ?=
 HOST_TEST_SELECT = $(if $(strip $(HOST_TEST_PKGS)), \
 	$(addprefix -p ,$(HOST_TEST_PKGS)), \
 	--workspace $(addprefix --exclude ,$(HOST_TEST_EXCLUDE)))
+# Packages for loom, shuttle and miri; default-members unless HOST_TEST_PKGS is set.
+SAFETY_TEST_SELECT = $(addprefix -p ,$(HOST_TEST_PKGS))
+# Standalone crates; the directory name is the package name.
+CRATE_SELECT := $(patsubst crates/%/,-p %,$(wildcard crates/*/))
+LOOM_MAX_PREEMPTIONS ?= 2
 HOST_TARGET ?= $(shell rustc -Vv | grep host: | cut -d' ' -f2)
 
 # ---------------------------------------------------------------------------
@@ -87,16 +92,20 @@ help:
 	@echo "  clippy       Run clippy for the kernel, kernel tests and host code"
 	@echo "  run          Build ISO and launch QEMU with UEFI"
 	@echo "  debug        Launch QEMU with GDB stub (-s -S)"
-	@echo "  test         Run all host unit tests and QEMU kernel tests"
+	@echo "  test         Run all host unit tests, doc examples and QEMU kernel tests"
 	@echo "  test-qemu    Run kernel tests inside QEMU (headless)"
 	@echo "  test-qemu-nextest  Run kernel tests under cargo-nextest, one boot per test"
 	@echo "  debug-test   Run kernel tests with GDB stub (-s -S), no timeouts"
 	@echo "  test-host    Run host-side unit tests with cargo-nextest"
+	@echo "  test-doc     Run the doc examples of the crates in crates/"
+	@echo "  test-loom    Run host unit tests with --cfg loom"
+	@echo "  test-shuttle Run host unit tests with --cfg shuttle"
+	@echo "  test-miri    Run host unit tests under miri"
 	@echo "  coverage     Host and kernel test coverage as lcov in target/coverage (cargo-llvm-cov)"
 	@echo "  clean        Remove cargo build directory and ISO artifacts"
 	@echo "  distclean    Remove build directory and downloaded limine/ovmf files"
 	@echo "  help         Show this usage text"
-	@echo "  doc          Run docs-rs for the kernel package"
+	@echo "  doc          Build docs for the kernel package and the crates in crates/"
 	@echo "  hack         Type-check feature combinations using cargo-hack"
 	@echo "  edges        Check the crate dependency layering rules"
 	@echo ""
@@ -111,7 +120,7 @@ help:
 	@echo "  LIMINE_BRANCH     Limine repository branch (default: v11.x-binary)"
 	@echo "  KTEST_ARGS        Kernel test harness args, e.g. a name filter or --exact, -v, --list"
 	@echo "  KTEST_QEMUFLAGS   Extra QEMU flags for kernel tests (default: -cpu max)"
-	@echo "  HOST_TEST_PKGS     Only host-test these packages (default: whole workspace)"
+	@echo "  HOST_TEST_PKGS     Only host-test these packages, also under loom, shuttle and miri"
 	@echo "  HOST_TEST_EXCLUDE  Packages to skip in host tests (e.g. wasm apps)"
 
 .PHONY: all
@@ -137,11 +146,12 @@ clippy:
 	cargo clippy $(KERNEL_ARGS)
 	cargo kclippy --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
 	# Host code, including `#[cfg(test)]` modules and the harness.
-	cargo clippy --workspace --lib --tests --exclude $(KERNEL_PKG) --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+	cargo clippy --workspace --lib --tests --all-features --exclude $(KERNEL_PKG) --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
 
 .PHONY: doc
 doc:
 	cargo doc -p $(KERNEL_PKG) --no-deps $(KERNEL_ARGS)
+	RUSTDOCFLAGS="-D warnings" cargo doc $(CRATE_SELECT) --no-deps --all-features $(KERNEL_ARGS)
 
 .PHONY: edges
 edges:
@@ -221,10 +231,29 @@ debug-test: $(KTEST_DEPS)
 # Host-side unit tests (host target)
 .PHONY: test-host
 test-host:
-	CARGO_TARGET_APPLIES_TO_HOST=false cargo nextest run --no-tests=pass $(HOST_TEST_SELECT) --lib --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+	CARGO_TARGET_APPLIES_TO_HOST=false cargo nextest run --no-tests=pass $(HOST_TEST_SELECT) --lib --all-features --target $(HOST_TARGET) --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+
+.PHONY: test-doc
+test-doc:
+	cargo test --doc $(CRATE_SELECT) --all-features --target-dir $(CARGO_TARGET_DIR) $(CARGO_FLAGS)
+
+# Own build dirs: the cfgs apply to every dependency.
+.PHONY: test-loom
+test-loom:
+	LOOM_MAX_PREEMPTIONS=$(LOOM_MAX_PREEMPTIONS) RUSTFLAGS="$(RUSTFLAGS) --cfg loom" \
+		cargo test --lib --all-features --release $(SAFETY_TEST_SELECT) --target-dir $(CARGO_TARGET_DIR)/loom $(CARGO_FLAGS)
+
+.PHONY: test-shuttle
+test-shuttle:
+	RUSTFLAGS="$(RUSTFLAGS) --cfg shuttle" \
+		cargo test --lib --all-features $(SAFETY_TEST_SELECT) --target-dir $(CARGO_TARGET_DIR)/shuttle $(CARGO_FLAGS)
+
+.PHONY: test-miri
+test-miri:
+	cargo miri test --lib --all-features $(SAFETY_TEST_SELECT) --target-dir $(CARGO_TARGET_DIR)/miri $(CARGO_FLAGS)
 
 .PHONY: test
-test: test-host test-qemu
+test: test-host test-doc test-qemu
 
 # Host unit tests and kernel tests under cargo-llvm-cov (>= 0.9), as one lcov file each.
 COV_DIR := $(CARGO_TARGET_DIR)/coverage
@@ -234,7 +263,7 @@ COV_DIR := $(CARGO_TARGET_DIR)/coverage
 coverage: export CARGO_LLVM_COV_TARGET_DIR = $(abspath $(CARGO_TARGET_DIR))/llvm-cov-target
 coverage: $(KTEST_DEPS)
 	cargo llvm-cov clean --workspace
-	CARGO_TARGET_APPLIES_TO_HOST=false cargo llvm-cov nextest --no-report --no-tests=pass $(HOST_TEST_SELECT) --lib --target $(HOST_TARGET) $(CARGO_FLAGS)
+	CARGO_TARGET_APPLIES_TO_HOST=false cargo llvm-cov nextest --no-report --no-tests=pass $(HOST_TEST_SELECT) --lib --all-features --target $(HOST_TARGET) $(CARGO_FLAGS)
 	MODOS_QEMU_ARGS="$(KTEST_QEMUFLAGS)" cargo kcov $(CARGO_FLAGS)
 	mkdir -p $(COV_DIR)
 	cargo llvm-cov report --target $(HOST_TARGET) --lcov --output-path $(COV_DIR)/host.lcov

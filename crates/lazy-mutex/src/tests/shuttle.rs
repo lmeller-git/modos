@@ -34,19 +34,19 @@ mod static_queue {
     }
 }
 
-#[cfg(feature = "nblf-queue")]
+#[cfg(feature = "alloc")]
 mod pooled {
-    use nblf_queue::PooledStaticQueue;
+    use nblf_queue::PooledQueue;
 
     use super::*;
 
     #[test]
     fn mpsc_impl() {
-        shuttle::check_pct(|| mpsc(PooledStaticQueue::<_, 3>::new()), 100, 4);
+        shuttle::check_pct(|| mpsc(PooledQueue::new(3)), 100, 4);
     }
 
     #[test]
     fn visible_impl() {
-        shuttle::check_pct(|| visible(PooledStaticQueue::<_, 3>::new()), 100, 4);
+        shuttle::check_pct(|| visible(PooledQueue::new(3)), 100, 4);
     }
 }

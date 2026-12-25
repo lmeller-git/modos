@@ -1,14 +1,13 @@
-//! A mutex whose value can also be updated without taking the lock.
+//! A mutex whose value can be updated lazily.
 //!
-//! [`LazyMutex::defer`] queues an operation and returns; whoever locks next applies it first.
-//! Producers never wait for the lock and never apply anything, so interrupt handlers can use it
-//! if the queue's `push` is safe there.
+//! [`LazyMutex::defer`] queues an operation and returns instead of locking the mutex. The operation will be applied before access to the wrapped `T` is granted.
+//! [`LazyMutex::defer`] inherits the wrapped queue's guarantees.
 //!
 //! A guard sees every operation whose `defer` happened before the `lock` that returned it.
 //! Operations take effect when applied, in queue order. If nobody locks again they stay queued,
-//! so an [`Op`] must not have effects that anything but a guard waits for.
+//! so an [`Op`] should not have side-effects that anything but a guard waits for.
 //!
-//! ```no_run
+//! ```rust,no_run
 //! use lazy_mutex::{LazyMutex, MPSCQueue, Op, lock_api::RawMutex};
 //!
 //! #[derive(Default)]
@@ -52,9 +51,10 @@
 //!
 //! # Features
 //!
-//! - `nblf-queue` (default): implements [`MPSCQueue`] for the queues of the `nblf-queue` crate and
-//!   adds `StaticLazyMutex`, which can be built in a `static`.
-//! - `alloc`: adds `PooledLazyMutex`, for operations of any type.
+//! - `nblf-queue` (default): implements [`MPSCQueue`] for `nblf_queue::StaticQueue` and adds
+//!   `StaticLazyMutex`, which can be built in a `static`.
+//! - `alloc`: the same for `nblf_queue::PooledQueue` with `PooledLazyMutex`, for operations of any
+//!   type.
 
 #![no_std]
 
@@ -81,12 +81,14 @@ pub use queue::MPSCQueue;
 
 /// An operation on `T` that can be queued.
 ///
-/// `apply` runs with the lock held, in the context of whoever took it. It must not lock the same
-/// mutex.
+/// `apply` runs with the lock held, in the context of whoever took it.
 pub trait Op<T> {
     fn apply(self, target: &mut T);
 }
 
+/// A lazy mutex around a `T`.
+/// Operations may be deferred instead of taking the lock immediately.
+///
 /// See the [crate docs](crate).
 ///
 /// `R` is the raw lock, `Q` the queue of pending operations.
@@ -96,6 +98,7 @@ pub struct LazyMutex<R, T, Q> {
 }
 
 impl<R: RawMutex, T, Q> LazyMutex<R, T, Q> {
+    /// Constructs a new [`LazyMutex`] around `item`.
     pub fn new(item: T) -> Self
     where
         Q: Default,
@@ -103,13 +106,14 @@ impl<R: RawMutex, T, Q> LazyMutex<R, T, Q> {
         Self::with_queue(item, Q::default())
     }
 
+    /// Constructs a new [`LazyMutex`] around an `item` and a `queue`.
     pub const fn with_queue(item: T, queue: Q) -> Self {
         Self::from_raw_parts(R::INIT, item, queue)
     }
 }
 
 impl<R, T, Q> LazyMutex<R, T, Q> {
-    /// For raw locks that cannot be built in const context, such as loom models.
+    /// Constructs a new [`LazyMutex`] around an `item`, a `queue` and a `raw` lock.
     pub const fn from_raw_parts(raw: R, item: T, queue: Q) -> Self {
         Self {
             item: Mutex::from_raw(raw, item),
@@ -119,7 +123,7 @@ impl<R, T, Q> LazyMutex<R, T, Q> {
 
     /// The queue of pending operations.
     ///
-    /// [`MPSCQueue::pop`] requires holding the lock; multi-consumer queues can offer a safe `pop` of
+    /// Note that [`MPSCQueue::pop`] requires holding the lock; multi-consumer queues may offer a safe `pop` of
     /// their own. Between popping an operation and pushing it back, it is invisible to guards.
     pub const fn queue(&self) -> &Q {
         &self.queue
@@ -143,7 +147,7 @@ where
     /// Locks and applies the operations that were pending at that point.
     ///
     /// May also apply operations deferred while it drains, but at most
-    /// [`len_bound`](MPSCQueue::len_bound) in total, so producers cannot keep it busy forever.
+    /// [`len_bound`](MPSCQueue::len_bound) in total.
     pub fn lock(&self) -> LazyMutexGuard<'_, R, T> {
         self.drained(self.item.lock())
     }
@@ -182,10 +186,7 @@ where
 }
 
 /// Exclusive access to the value of a [`LazyMutex`].
-///
-/// Wraps the `lock_api` guard because that one can release and retake the lock without applying
-/// pending operations (`MutexGuard::unlocked`, `bump`).
-#[must_use = "the lock is released immediately if the guard is dropped"]
+#[must_use]
 pub struct LazyMutexGuard<'a, R: RawMutex, T> {
     guard: MutexGuard<'a, R, T>,
 }
