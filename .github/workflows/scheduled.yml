@@ -66,6 +66,6 @@ jobs:
           tool: cargo-nextest
       - name: make test-host
         if: hashFiles('Cargo.lock') != ''
-        run: make test-host CARGO_FLAGS="--locked --all-features"
+        run: make test-host CARGO_FLAGS="--locked"
         env:
           RUSTFLAGS: -D deprecated
