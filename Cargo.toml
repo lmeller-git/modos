@@ -1,10 +1,12 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/[!.]*/",
   "kernel/[!.]*/",
   "testing/[!.]*/",
 ]
 default-members = [
+  "crates/[!.]*/",
   "kernel/[!.]*/",
   "testing/ktest",
   "testing/test-gen",
