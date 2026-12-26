@@ -1,6 +1,8 @@
 use lock_api::RawMutex;
 #[cfg(feature = "alloc")]
 use nblf_queue::PooledQueue;
+#[cfg(feature = "pool")]
+use nblf_queue::PooledStaticQueue;
 use nblf_queue::{
     MPMCQueue,
     StaticQueue,
@@ -16,6 +18,10 @@ use crate::{LazyMutex, MPSCQueue};
 ///
 /// If this is impossible consider using a `StaticQueue<O, N, nblf_queue::core::slots::Tagged128>`, or a [`PooledLazyMutex`].
 pub type StaticLazyMutex<R, T, O, const N: usize> = LazyMutex<R, T, StaticQueue<O, N>>;
+
+/// [`LazyMutex`] with an inline queue of `N` operations of any type.
+#[cfg(feature = "pool")]
+pub type PooledStaticLazyMutex<R, T, O, const N: usize> = LazyMutex<R, T, PooledStaticQueue<O, N>>;
 
 /// [`LazyMutex`] with a queue of fixed capacity, allocated on construction only.
 #[cfg(feature = "alloc")]
@@ -63,4 +69,5 @@ macro_rules! impl_fixed_capacity {
 }
 
 impl_fixed_capacity!([O: AsPackedValue, const N: usize, S: SlotType<O>] StaticQueue<O, N, S>);
+impl_fixed_capacity!(#[cfg(feature = "pool")] [O, const N: usize] PooledStaticQueue<O, N>);
 impl_fixed_capacity!(#[cfg(feature = "alloc")] [O] PooledQueue<O>);

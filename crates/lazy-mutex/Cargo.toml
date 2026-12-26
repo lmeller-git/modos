@@ -16,7 +16,8 @@ workspace = true
 [features]
 default = ["nblf-queue"]
 nblf-queue = ["dep:nblf-queue"]
-alloc = ["nblf-queue", "nblf-queue/alloc", "nblf-queue/pool"]
+pool = ["nblf-queue", "nblf-queue/pool"]
+alloc = ["pool", "nblf-queue/alloc"]
 atomic-fallback = ["nblf-queue?/atomic-fallback"]
 
 [dependencies]

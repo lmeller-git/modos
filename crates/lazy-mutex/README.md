@@ -57,6 +57,8 @@ where
 
 - `nblf-queue` (default): implements [`MPSCQueue`](https://docs.rs/lazy-mutex/latest/lazy_mutex/queue/trait.MPSCQueue.html) for `nblf_queue::StaticQueue` and adds
   `StaticLazyMutex`, which can be built in a `static`.
+- `pool`: the same for `nblf_queue::PooledStaticQueue` with `PooledStaticLazyMutex`, for
+  operations of any type, without allocating.
 - `alloc`: the same for `nblf_queue::PooledQueue` with `PooledLazyMutex`, for operations of any
   type.
 
