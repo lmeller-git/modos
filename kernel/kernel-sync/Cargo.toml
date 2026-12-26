@@ -18,3 +18,5 @@ arch-interfaces = { path = "../arch-interfaces" }
 spin = { workspace = true }
 lock_api = "0.5.0"
 
+[dev-dependencies]
+test-host = { path = "../test-host" }

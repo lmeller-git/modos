@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [target.'cfg(not(target_os = "none"))'.dependencies]
+arch-interfaces = { path = "../arch-interfaces" }
 proptest = { workspace = true }
 
 [lints]

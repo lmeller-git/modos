@@ -18,8 +18,8 @@ IMPLEMENTATIONS = {
     "kernel-tests": {"kernel"},
     "arch-x86_64": {"arch"},
     "platform-pc-x86_64": {"platform"},
-    # x86 register helpers shared with `core_local`'s gs-base access.
-    "arch-x86_64-primitives": {"arch-x86_64", "core_local"},
+    # x86 register helpers shared with `core_local`'s gs-base access and the platform's locks.
+    "arch-x86_64-primitives": {"arch-x86_64", "core_local", "platform-pc-x86_64"},
 }
 # Every crate in here is a standalone utility: a leaf, like `LEAVES`.
 STANDALONE_DIR = Path(__file__).resolve().parent.parent / "crates"

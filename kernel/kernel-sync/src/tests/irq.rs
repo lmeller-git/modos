@@ -1,6 +1,7 @@
 use arch_interfaces::interrupt::InterruptHandlerCapability;
+use test_host::FakeIrq;
 
-use super::utils::{self, FakeIrq, IrqOffLock};
+use super::utils::{self, IrqOffLock};
 use crate::{IrqMutex, RawIrqMutex};
 
 type Lock = IrqMutex<IrqOffLock, FakeIrq, ()>;

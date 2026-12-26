@@ -34,13 +34,14 @@ use boot::{EarlyBootInfo, LateBootInfo, memmap::RegionKind, mp::BootCpu};
 use conquer_once::spin::OnceCell;
 use core_local::allocate_cls_block;
 use early_log::early_println;
+use kernel_sync::{IrqMutex, RawSpinMutex};
 use kernel_types::{
     cpu::CpuId,
     frame::{FRAME_4KIB_SIZE, PhysMemoryFrame, VirtMemoryFrame},
 };
 use platform::TargetPlatform;
 use x86_64::{
-    instructions::interrupts::{self, without_interrupts},
+    instructions::interrupts,
     registers::{
         control::{Cr0, Cr3, Cr4, Cr4Flags},
         model_specific::{GsBase, Msr},
@@ -82,6 +83,9 @@ mod stack;
 
 /// Capability provider for x86_64 targets
 pub struct X86_64;
+
+/// Spinlock that keeps local interrupts off while held.
+pub(crate) type IrqSpinMutex<T> = IrqMutex<RawSpinMutex, X86_64, T>;
 
 pub struct X86_64Init(());
 
@@ -499,19 +503,19 @@ impl TLBFlushCapability for X86_64 {
 
 impl InterruptHandlerCapability for X86_64 {
     fn enable() {
-        interrupts::enable();
+        Primitive::enable();
     }
 
     fn disable() {
-        interrupts::disable();
+        Primitive::disable();
     }
 
     fn is_enabled() -> bool {
-        interrupts::are_enabled()
+        Primitive::is_enabled()
     }
 
     fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-        without_interrupts(f)
+        Primitive::without_interrupts(f)
     }
 }
 
