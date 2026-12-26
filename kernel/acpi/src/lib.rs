@@ -97,6 +97,7 @@ pub unsafe fn parse(
     nanos_since_boot: NanosFn,
 ) -> Result<InterruptConfig, ParseError> {
     let handler = KernelAcpiHandler::new(hhdm, nanos_since_boot);
+    // SAFETY: the caller guarantees a valid RSDP and tables readable through `hhdm`.
     let tables =
         unsafe { AcpiTables::from_rsdp(handler, rsdp.as_usize()) }.map_err(ParseError::Tables)?;
     let AcpiPlatform {

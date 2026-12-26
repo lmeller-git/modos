@@ -59,13 +59,13 @@ unsafe extern "C" {
 }
 
 pub fn kimage_range() -> (usize, usize) {
-    let start = unsafe { &__kernel_start as *const _ as usize };
-    let end = unsafe { &__kernel_end as *const _ as usize };
+    let start = (&raw const __kernel_start) as usize;
+    let end = (&raw const __kernel_end) as usize;
     (start, end)
 }
 
 pub fn cpu_local_range() -> (usize, usize) {
-    let start = unsafe { &__cpu_local_start as *const _ as usize };
-    let end = unsafe { &__cpu_local_end as *const _ as usize };
+    let start = (&raw const __cpu_local_start) as usize;
+    let end = (&raw const __cpu_local_end) as usize;
     (start, end)
 }

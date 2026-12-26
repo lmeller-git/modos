@@ -94,6 +94,8 @@ pub(crate) unsafe fn map_no_cache(phys: PhysAddr, len: NonZeroUsize) -> VirtAddr
 
     let mut mapper = get_pagetable().lock();
     for i in 0..window.pages as u64 {
+        // SAFETY: the cursor hands out each page of the window once, so no mapping is replaced, and
+        // the caller owns the device memory at `phys`.
         unsafe {
             mapper.map_to(
                 start_page + i,
@@ -118,6 +120,7 @@ pub(crate) unsafe fn map_mmio(
     phys: kernel_types::addr::PhysAddr,
     len: NonZeroUsize,
 ) -> kernel_types::addr::VirtAddr {
+    // SAFETY: the caller upholds the same contract.
     let virt = unsafe { map_no_cache(crate::conv::to_x86_phys(phys), len) };
     kernel_types::addr::VirtAddr::new(crate::conv::to_usize(virt.as_u64()))
 }
@@ -152,7 +155,7 @@ mod tests {
             ],
             len in prop_oneof![1..=8 * PAGE, any::<usize>()],
         ) {
-            let offset = (phys % PAGE as u64) as usize;
+            let offset = crate::conv::to_usize(phys % PAGE as u64);
             let pages = (offset as u128 + len as u128).div_ceil(PAGE as u128);
             let next = cursor as u128 + pages * PAGE as u128;
 
@@ -174,6 +177,12 @@ mod tests {
 }
 
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests {
     use core::num::NonZeroUsize;
 
@@ -197,6 +206,7 @@ mod ktests {
     const PAT_UNCACHEABLE: u64 = 0;
 
     fn map(phys: u64) -> VirtAddr {
+        // SAFETY: the tests only map I/O APIC registers, and nothing else accesses them meanwhile.
         unsafe { map_no_cache(PhysAddr::new(phys), NonZeroUsize::new(4).expect("non-zero")) }
     }
 
@@ -216,10 +226,13 @@ mod ktests {
             | PageTableFlags::NO_EXECUTE;
         assert!(flags.contains(wanted), "{flags:?}");
         // PCD | PWT without the PAT bit selects PAT entry 3.
+        // SAFETY: every x86_64 CPU has the PAT MSR.
         let pat = unsafe { Msr::new(IA32_PAT).read() };
         assert_eq!((pat >> 24) & 0x7, PAT_UNCACHEABLE, "PAT {pat:#x}");
 
         // Both mappings reach the device: select the version register and read it.
+        // SAFETY: both addresses map I/O APIC registers. Interrupts are off and only this core runs
+        // tests, so nothing else uses the select register.
         let version = without_interrupts(|| unsafe {
             select.as_mut_ptr::<u32>().write_volatile(IOAPICVER);
             window.as_ptr::<u32>().read_volatile()

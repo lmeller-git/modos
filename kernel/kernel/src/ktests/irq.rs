@@ -89,6 +89,7 @@ mod soft {
     use super::asm;
 
     fn int<const V: u8>() {
+        // SAFETY: vector `V` has an IDT handler, which returns with all registers restored.
         unsafe { asm!("int {v}", v = const V) };
     }
 
@@ -156,6 +157,7 @@ mod pit {
 
     fn program(mode: u8, count: u16) {
         let [lo, hi] = count.to_le_bytes();
+        // SAFETY: only these tests use PIT channel 0, and any mode and count are valid.
         unsafe {
             Port::<u8>::new(COMMAND).write(mode);
             Port::<u8>::new(CHANNEL0).write(lo);
@@ -174,6 +176,7 @@ mod pit {
 
 /// TSC cycles (uncalibrated, only compared with each other).
 fn cycles() -> u64 {
+    // SAFETY: every x86_64 CPU has a TSC, readable in ring 0.
     unsafe { core::arch::x86_64::_rdtsc() }
 }
 

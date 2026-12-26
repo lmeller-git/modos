@@ -59,6 +59,7 @@ impl StackRegion {
             let frame = GlobalFrameAlloc
                 .allocate_frame()
                 .expect("out of memory mapping a stack");
+            // SAFETY: the frame was just allocated, and `page` belongs to stack `index` alone.
             unsafe {
                 pagetable.map_to(
                     page,

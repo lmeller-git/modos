@@ -92,7 +92,10 @@ use kernel_types::cpu::CpuId;
 /// Must be safe to bitwise-copy from the `.cpu_local` template at core boot.
 pub unsafe trait CpuLocalData {}
 
+// SAFETY: `Copy` types may be copied bitwise.
 unsafe impl<T: Copy> CpuLocalData for T {}
+// SAFETY: the template is never initialized, so every copy starts as a null pointer that owns
+// nothing.
 unsafe impl<T> CpuLocalData for CLSLazyPtr<T> {}
 
 /// An atomic usable as (remote) core local data, e.g. `CLSAtomic<AtomicUsize>`. Derefs to the atomic.
@@ -119,7 +122,10 @@ unsafe impl<A: __private::Atomic> CpuLocalData for CLSAtomic<A> {}
 
 pub struct CLSLazyPtr<T>(AtomicPtr<T>);
 
+// SAFETY: shares `&T` between threads and moves a `T` in (`get_or_init`), so needs `T: Send +
+// Sync`.
 unsafe impl<T: Send + Sync> Sync for CLSLazyPtr<T> {}
+// SAFETY: owns its `T`, so sending it sends the `T`.
 unsafe impl<T: Send> Send for CLSLazyPtr<T> {}
 
 impl<T> CLSLazyPtr<T> {
@@ -130,12 +136,15 @@ impl<T> CLSLazyPtr<T> {
     #[inline]
     pub fn get_mut(&mut self) -> Option<&mut T> {
         let ptr = self.0.load(Ordering::Acquire);
+        // SAFETY: non-null pointers come from `init_slow` and are never freed; `&mut self` is
+        // exclusive.
         unsafe { ptr.as_mut() }
     }
 
     #[inline]
     pub fn get(&self) -> Option<&T> {
         let ptr = self.0.load(Ordering::Acquire);
+        // SAFETY: non-null pointers come from `init_slow` and are never freed.
         unsafe { ptr.as_ref() }
     }
 
@@ -156,9 +165,13 @@ impl<T> CLSLazyPtr<T> {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
+            // SAFETY: `new_ptr` is a leaked `Box`, now owned by `self` and never freed.
             Ok(_) => unsafe { &*new_ptr },
             Err(existing) => {
+                // SAFETY: `new_ptr` came from `Box::into_raw` above and was not published.
                 unsafe { drop(Box::from_raw(new_ptr)) };
+                // SAFETY: `existing` is non-null, so it was published by `init_slow` and is never
+                // freed.
                 unsafe { &*existing }
             }
         }
@@ -213,13 +226,19 @@ impl<T: CpuLocalData> CoreLocal<T> {
     #[inline]
     pub fn as_ptr(&self) -> *const CoreLocalStorage<T> {
         let core_base: *const () = CpuDataProvider::public_data_base();
+        // SAFETY: `template` sits in `.cpu_local` (see `new`), so its offset lies inside this
+        // core's block, a copy of that section.
         unsafe { core_base.byte_add(template_offset(self.template)) }.cast()
     }
 
     #[inline]
     pub fn with<'a, R>(&'a self, f: impl FnOnce(&'a T) -> R) -> R {
         // TODO: pin to this core
+        // SAFETY: `as_ptr` points at this core's instance, initialized from the template and never
+        // freed.
         let cell = unsafe { &*self.as_ptr() };
+        // SAFETY: the instance is live (see above). Not enforced yet: `f` must stay on this core
+        // and not run `with_mut` on the same variable, also not from an interrupt.
         unsafe { f(&*cell.0.get()) }
     }
 
@@ -229,7 +248,11 @@ impl<T: CpuLocalData> CoreLocal<T> {
         // I.e. disable interrupts.
         // Then this is safe, because only someone runnign on this core can (safely) access this core_local variable
         // and we are guaranteed to be the only one holding a ref for the duration of f.
+        // SAFETY: `as_ptr` points at this core's instance, initialized from the template and never
+        // freed.
         let cell = unsafe { &*self.as_ptr() };
+        // SAFETY: the instance is live (see above). Not enforced yet: `f` must stay on this core
+        // and nothing else may access the same variable meanwhile, also not from an interrupt.
         unsafe { f(&mut *cell.0.get()) }
     }
 }
@@ -240,6 +263,8 @@ pub struct RemoteCoreLocal<T: CpuLocalData + Sync> {
     _phantom: PhantomData<T>,
 }
 
+// SAFETY: the template pointer is only used to compute offsets, and `T: Sync` allows sharing
+// instances.
 unsafe impl<T: CpuLocalData + Sync> Sync for RemoteCoreLocal<T> {}
 
 impl<T: CpuLocalData + Sync> RemoteCoreLocal<T> {
@@ -273,11 +298,14 @@ impl<T: CpuLocalData + Sync> RemoteCoreLocal<T> {
     /// `core_base` must be the cls base of an online core.
     #[inline]
     unsafe fn at(&self, core_base: *const ()) -> &T {
+        // SAFETY: the caller guarantees a live block, and `template` sits in `.cpu_local` (see
+        // `new`), so its offset lies inside that block.
         let cell = unsafe {
             &*core_base
                 .byte_add(template_offset(self.template))
                 .cast::<CoreLocalStorage<T>>()
         };
+        // SAFETY: `T: Sync`, and a `RemoteCoreLocal` never hands out `&mut T`.
         unsafe { &*cell.0.get() }
     }
 }
@@ -333,6 +361,8 @@ pub fn allocate_cls_block() -> *mut [u8] {
     let padded = size.next_multiple_of(CACHE_LINE);
     let layout =
         Layout::from_size_align(padded, CACHE_LINE).expect("the cpu-local section fits a Layout");
+    // SAFETY: the layout is not zero-sized (`size > 0`). The section spans `size` readable bytes,
+    // and the fresh allocation holds `padded >= size` bytes, so both writes stay inside it.
     unsafe {
         let ptr = alloc::alloc::alloc(layout);
         if ptr.is_null() {

@@ -57,6 +57,8 @@ pub(crate) fn build_gdt(tss: &'static TaskStateSegment) -> (GlobalDescriptorTabl
 }
 
 pub(crate) fn load_gdt_tss(gdt: &'static GlobalDescriptorTable, selectors: &Selectors) {
+    // SAFETY: `gdt` is `'static`, and `selectors` index its code, data and TSS descriptors, whose
+    // TSS is `'static` too (`build_gdt`).
     unsafe {
         gdt.load();
         CS::set_reg(selectors.code_selector);

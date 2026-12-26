@@ -52,6 +52,8 @@ impl CPUData {
 }
 
 pub fn my_cpu() -> &'static CPUData {
+    // SAFETY: arch init points `GsBase` at this core's leaked, never moved `CPUData` before
+    // anything calls this.
     unsafe { &*GsBase::read().as_ptr() }
 }
 

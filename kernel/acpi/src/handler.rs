@@ -14,24 +14,36 @@ use crate::NanosFn;
 /// width, so an unaligned address is accessed bytewise (still volatile, little endian).
 macro_rules! volatile_access {
     ($read:ident, $write:ident, $ty:ty) => {
+        /// # Safety
+        ///
+        /// `addr` must be valid for volatile reads of `$ty`, at any alignment.
         unsafe fn $read(addr: usize) -> $ty {
             let ptr = addr as *const $ty;
             if ptr.is_aligned() {
+                // SAFETY: the caller guarantees `addr` is readable, and it is aligned.
                 return unsafe { ptr.read_volatile() };
             }
             let mut bytes = [0u8; size_of::<$ty>()];
             for (i, byte) in bytes.iter_mut().enumerate() {
+                // SAFETY: the caller guarantees all `size_of::<$ty>()` bytes at `addr` are
+                // readable.
                 *byte = unsafe { (addr as *const u8).add(i).read_volatile() };
             }
             <$ty>::from_le_bytes(bytes)
         }
 
+        /// # Safety
+        ///
+        /// `addr` must be valid for volatile writes of `$ty`, at any alignment.
         unsafe fn $write(addr: usize, value: $ty) {
             let ptr = addr as *mut $ty;
             if ptr.is_aligned() {
+                // SAFETY: the caller guarantees `addr` is writable, and it is aligned.
                 return unsafe { ptr.write_volatile(value) };
             }
             for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
+                // SAFETY: the caller guarantees all `size_of::<$ty>()` bytes at `addr` are
+                // writable.
                 unsafe { (addr as *mut u8).add(i).write_volatile(byte) };
             }
         }
@@ -91,58 +103,72 @@ impl Handler for KernelAcpiHandler {
     fn unmap_physical_region<T>(_region: &PhysicalMapping<Self, T>) {}
 
     fn read_u8(&self, a: usize) -> u8 {
+        // SAFETY: firmware names `a` as readable memory, which the HHDM maps.
         unsafe { (self.virt(a) as *const u8).read_volatile() }
     }
 
     fn read_u16(&self, a: usize) -> u16 {
+        // SAFETY: firmware names `a` as readable memory, which the HHDM maps.
         unsafe { read_u16(self.virt(a)) }
     }
 
     fn read_u32(&self, a: usize) -> u32 {
+        // SAFETY: firmware names `a` as readable memory, which the HHDM maps.
         unsafe { read_u32(self.virt(a)) }
     }
 
     fn read_u64(&self, a: usize) -> u64 {
+        // SAFETY: firmware names `a` as readable memory, which the HHDM maps.
         unsafe { read_u64(self.virt(a)) }
     }
 
     fn write_u8(&self, a: usize, v: u8) {
+        // SAFETY: firmware names `a` as writable memory, which the HHDM maps.
         unsafe { (self.virt(a) as *mut u8).write_volatile(v) }
     }
 
     fn write_u16(&self, a: usize, v: u16) {
+        // SAFETY: firmware names `a` as writable memory, which the HHDM maps.
         unsafe { write_u16(self.virt(a), v) }
     }
 
     fn write_u32(&self, a: usize, v: u32) {
+        // SAFETY: firmware names `a` as writable memory, which the HHDM maps.
         unsafe { write_u32(self.virt(a), v) }
     }
 
     fn write_u64(&self, a: usize, v: u64) {
+        // SAFETY: firmware names `a` as writable memory, which the HHDM maps.
         unsafe { write_u64(self.virt(a), v) }
     }
 
     fn read_io_u8(&self, p: u16) -> u8 {
+        // SAFETY: firmware names `p` as a port that may be read.
         unsafe { Port::<u8>::new(p).read() }
     }
 
     fn read_io_u16(&self, p: u16) -> u16 {
+        // SAFETY: firmware names `p` as a port that may be read.
         unsafe { Port::<u16>::new(p).read() }
     }
 
     fn read_io_u32(&self, p: u16) -> u32 {
+        // SAFETY: firmware names `p` as a port that may be read.
         unsafe { Port::<u32>::new(p).read() }
     }
 
     fn write_io_u8(&self, p: u16, v: u8) {
+        // SAFETY: firmware names `p` as a port that may be written.
         unsafe { Port::<u8>::new(p).write(v) }
     }
 
     fn write_io_u16(&self, p: u16, v: u16) {
+        // SAFETY: firmware names `p` as a port that may be written.
         unsafe { Port::<u16>::new(p).write(v) }
     }
 
     fn write_io_u32(&self, p: u16, v: u32) {
+        // SAFETY: firmware names `p` as a port that may be written.
         unsafe { Port::<u32>::new(p).write(v) }
     }
 
@@ -240,25 +266,26 @@ mod tests {
         fn access(
             mut mem in prop::array::uniform4(any::<u64>()),
             at in (0..32usize, 0..31usize, 0..29usize, 0..25usize),
-            value in any::<u64>(),
+            values in any::<(u8, u16, u32, u64)>(),
         ) {
             let mut model = bytes(&mem);
             let h = over(&mut mem);
             let (a8, a16, a32, a64) = at;
+            let (v8, v16, v32, v64) = values;
 
             prop_assert_eq!(h.read_u8(PHYS + a8), model[a8]);
             prop_assert_eq!(h.read_u16(PHYS + a16), u16::from_le_bytes(model[a16..][..2].try_into().unwrap()));
             prop_assert_eq!(h.read_u32(PHYS + a32), u32::from_le_bytes(model[a32..][..4].try_into().unwrap()));
             prop_assert_eq!(h.read_u64(PHYS + a64), u64::from_le_bytes(model[a64..][..8].try_into().unwrap()));
 
-            h.write_u8(PHYS + a8, value as u8);
-            model[a8] = value as u8;
-            h.write_u16(PHYS + a16, value as u16);
-            model[a16..][..2].copy_from_slice(&(value as u16).to_le_bytes());
-            h.write_u32(PHYS + a32, value as u32);
-            model[a32..][..4].copy_from_slice(&(value as u32).to_le_bytes());
-            h.write_u64(PHYS + a64, value);
-            model[a64..][..8].copy_from_slice(&value.to_le_bytes());
+            h.write_u8(PHYS + a8, v8);
+            model[a8] = v8;
+            h.write_u16(PHYS + a16, v16);
+            model[a16..][..2].copy_from_slice(&v16.to_le_bytes());
+            h.write_u32(PHYS + a32, v32);
+            model[a32..][..4].copy_from_slice(&v32.to_le_bytes());
+            h.write_u64(PHYS + a64, v64);
+            model[a64..][..8].copy_from_slice(&v64.to_le_bytes());
 
             prop_assert_eq!(bytes(&mem), model);
         }
@@ -274,6 +301,7 @@ mod tests {
     #[should_panic(expected = "wraps the physical address space")]
     fn region_wrapping() {
         let h = KernelAcpiHandler::new(hhdm(1), || 0);
+        // SAFETY: panics before mapping anything.
         let _ = unsafe { h.map_physical_region::<u8>(usize::MAX - 3, 8) };
     }
 }

@@ -42,6 +42,7 @@ pub mod linked_list {
         /// `heap_bottom` needs to be a valid ptr pointing to unused and mapped virtual memory.
         /// heap size needs to be a valid size of unused memory, that is contiguous mapped free memory after `heap_bottom`.
         pub unsafe fn init(&self, heap_bottom: *mut u8, heap_size: usize) {
+            // SAFETY: the caller guarantees `heap_size` unused, mapped bytes at `heap_bottom`.
             unsafe {
                 self.inner.lock().init(heap_bottom, heap_size);
             }
@@ -58,6 +59,8 @@ pub mod linked_list {
         }
     }
 
+    // SAFETY: the locked `Heap` hands out disjoint blocks that fit their layout, and reports
+    // exhaustion as null instead of unwinding.
     unsafe impl GlobalAlloc for SafeHeap {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             match self.lock().allocate_first_fit(layout) {
@@ -107,15 +110,19 @@ pub mod linked_list {
             };
 
             fn new() -> Self {
+                // SAFETY: the backing layout is not zero-sized.
                 let base = unsafe { host_alloc(Self::BACKING) };
                 assert!(!base.is_null());
                 let heap = SafeHeap::new();
+                // SAFETY: `base` was just allocated with `HEAP` bytes and is used by this heap
+                // only.
                 unsafe { heap.init(base, HEAP) };
                 Self { heap, base }
             }
 
             /// Allocates `layout`, checking the block is aligned and inside the heap.
             fn alloc(&self, layout: Layout) -> Option<*mut u8> {
+                // SAFETY: every layout the tests use has a non-zero size.
                 let ptr = unsafe { self.heap.alloc(layout) };
                 if ptr.is_null() {
                     return None;
@@ -140,6 +147,7 @@ pub mod linked_list {
 
         impl Drop for TestHeap {
             fn drop(&mut self) {
+                // SAFETY: allocated in `new` with this layout; the heap is dropped with it.
                 unsafe { host_dealloc(self.base, Self::BACKING) };
             }
         }
@@ -168,6 +176,7 @@ pub mod linked_list {
                 prop_assert!(!first.is_empty());
 
                 for &ptr in &first {
+                    // SAFETY: allocated from this heap with `layout`, and freed once.
                     unsafe { heap.heap.dealloc(ptr, layout) };
                 }
                 prop_assert_eq!(heap.exhaust(layout).len(), first.len());
@@ -191,21 +200,23 @@ pub mod linked_list {
                 let mut live: Vec<(*mut u8, Layout, u8)> = Vec::new();
                 let intact = |live: &[(*mut u8, Layout, u8)]| {
                     live.iter().all(|&(ptr, layout, tag)| {
+                        // SAFETY: live blocks are `layout.size()` bytes, initialized on allocation.
                         unsafe { core::slice::from_raw_parts(ptr, layout.size()) }.iter().all(|&b| b == tag)
                     })
                 };
 
-                for (step, op) in ops.into_iter().enumerate() {
+                for (tag, op) in (0..=u8::MAX).cycle().zip(ops) {
                     match op {
                         Op::Alloc(layout) => {
                             if let Some(ptr) = heap.alloc(layout) {
-                                let tag = step as u8;
+                                // SAFETY: the block was just allocated with `layout.size()` bytes.
                                 unsafe { ptr.write_bytes(tag, layout.size()) };
                                 live.push((ptr, layout, tag));
                             }
                         }
                         Op::Free(index) if !live.is_empty() => {
                             let (ptr, layout, _) = live.swap_remove(index.index(live.len()));
+                            // SAFETY: allocated from this heap with `layout`, and no longer live.
                             unsafe { heap.heap.dealloc(ptr, layout) };
                         }
                         Op::Free(_) => {}
@@ -214,6 +225,7 @@ pub mod linked_list {
                 }
 
                 for (ptr, layout, _) in live.drain(..) {
+                    // SAFETY: allocated from this heap with `layout`, and no longer live.
                     unsafe { heap.heap.dealloc(ptr, layout) };
                 }
                 prop_assert_eq!(heap.exhaust(probe).len(), TestHeap::new().exhaust(probe).len());
@@ -235,14 +247,22 @@ pub fn init(alloc: &SafeHeap) {
         let frame = TargetArch::allocate().expect("out of memory mapping the heap");
         let flags =
             PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::GLOBAL | PageFlags::NO_EXECUTE;
+        // SAFETY: the frame was just allocated, and the heap's pages are mapped only here.
         unsafe { TargetArch::map_to_global(page, frame, flags) }
             .expect("the heap is mapped once")
             .flush();
     }
+    // SAFETY: the loop above mapped the whole range, and nothing else uses it.
     unsafe { alloc.init(KERNEL_HEAP_START as *mut u8, KERNEL_HEAP_SIZE) };
 }
 
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests {
     extern crate alloc;
 
@@ -265,6 +285,7 @@ mod ktests {
     #[kernel_test]
     fn exhausted() {
         let layout = Layout::from_size_align(KERNEL_HEAP_SIZE + 1, 8).expect("valid layout");
+        // SAFETY: the layout is not zero-sized.
         assert!(unsafe { alloc::alloc::alloc(layout) }.is_null());
     }
 

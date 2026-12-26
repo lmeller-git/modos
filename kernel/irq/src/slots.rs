@@ -57,6 +57,8 @@ pub(crate) fn slot(target: IrqTarget) -> Result<&'static AtomicPtr<Desc>, IrqErr
 /// `synchronize` saw this CPU leave it.
 pub(crate) fn get<'a>(_section: &'a ReadGuard<'_>, vector: u32) -> Option<&'a Desc> {
     let slot = IRQ_TABLE.get()?.get(vector as usize)?;
+    // SAFETY: published descriptors are only freed after `synchronize` saw this CPU leave the read
+    // section that `'a` is bound to.
     unsafe { slot.load(Ordering::Acquire).as_ref() }
 }
 
@@ -71,6 +73,10 @@ mod tests {
     /// Highest cpu id whose irq numbers still fit a `u32`.
     const MAX_CPU: usize = u32::MAX as usize / VECTORS;
 
+    fn narrow(raw: usize) -> u32 {
+        u32::try_from(raw).unwrap()
+    }
+
     mod irq_num {
         use super::*;
 
@@ -81,12 +87,12 @@ mod tests {
             #[test]
             fn target_roundtrip(
                 cpu in prop_oneof![0..64usize, MAX_CPU - 64..=MAX_CPU],
-                vector in 0..VECTORS as u32,
+                vector in 0..narrow(VECTORS),
                 raw in any::<u32>(),
             ) {
                 let target_of = |irq: IrqNum| {
                     let raw = irq.raw() as usize;
-                    IrqTarget { cpu: CpuId::new(raw / VECTORS), vector: (raw % VECTORS) as u32 }
+                    IrqTarget { cpu: CpuId::new(raw / VECTORS), vector: narrow(raw % VECTORS) }
                 };
                 let target = IrqTarget { cpu: CpuId::new(cpu), vector };
                 prop_assert_eq!(target_of(irq_of(target)), target);
@@ -104,9 +110,9 @@ mod tests {
                 vector,
             };
             for t in [
-                target(0, VECTORS as u32),
+                target(0, narrow(VECTORS)),
                 target(0, u32::MAX),
-                target(MAX_CPU, VECTORS as u32),
+                target(MAX_CPU, narrow(VECTORS)),
                 target(MAX_CPU + 1, 0),
                 target(usize::MAX, 0),
             ] {

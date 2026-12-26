@@ -43,6 +43,8 @@ pub(crate) fn disable(route_imcr: bool) {
         let mut wait = Port::<u8>::new(IO_WAIT_PORT);
 
         for (port, value) in SEQUENCE {
+            // SAFETY: the ports are those of the 8259s, initialized with their documented sequence,
+            // and 0x80 is only used as a delay. Interrupts are off, so nothing interleaves.
             unsafe {
                 Port::<u8>::new(port).write(value);
                 wait.write(0);
@@ -52,6 +54,8 @@ pub(crate) fn disable(route_imcr: bool) {
         if route_imcr {
             const IMCR_SELECT: u16 = 0x22;
             const IMCR_DATA: u16 = 0x23;
+            // SAFETY: 0x22/0x23 are the IMCR select and data ports on a PC with legacy PICs
+            // (`route_imcr`).
             unsafe {
                 Port::<u8>::new(IMCR_SELECT).write(0x70);
                 Port::<u8>::new(IMCR_DATA).write(0x01);
@@ -70,6 +74,7 @@ mod ktests {
     #[kernel_test]
     fn masked() {
         for port in [PIC1_DATA, PIC2_DATA] {
+            // SAFETY: reading the mask register of an 8259 has no side effects.
             let mask = unsafe { Port::<u8>::new(port).read() };
             assert_eq!(mask, MASK_ALL, "PIC data port {port:#x}");
         }

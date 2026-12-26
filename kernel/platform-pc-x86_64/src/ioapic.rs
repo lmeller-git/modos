@@ -32,6 +32,8 @@ pub(crate) fn init(
     map_mmio: MapMmioFn,
 ) {
     interrupts::without_interrupts(|| {
+        // SAFETY: `init_interrupt_controllers`, the only caller, is given firmware's `config` and a
+        // `map_mmio` that maps device memory.
         let mgr = unsafe { IoApicManager::new(config, cpus, map_mmio) };
         for nmi in &config.nmi_sources {
             if let Err(err) = mgr.route_nmi(nmi.line, bsp_id) {
@@ -137,10 +139,16 @@ impl IoApicManager {
         IOAPIC.get().ok_or(IrqError::NotInitialized)
     }
 
+    /// # Safety
+    ///
+    /// `config` must describe the I/O APICs of this machine, not otherwise in use, and `map_mmio`
+    /// must map device memory uncached and for good.
     unsafe fn new(config: &InterruptConfig, cpus: &[(CpuId, u32)], map_mmio: MapMmioFn) -> Self {
         let ioapics = config
             .ioapics
             .iter()
+            // SAFETY: the caller guarantees `info.phys` is an I/O APIC that `map_mmio` maps for
+            // good, so `virt` stays valid and is ours. Every pin written is at most `max_entry`.
             .map(|info| unsafe {
                 let virt = map_mmio(info.phys, IOAPIC_MMIO_LEN);
                 let mut ioapic = IoApic::new(virt.as_usize() as u64);
@@ -246,6 +254,7 @@ impl IoApicManager {
                 line.hwirq,
             )?;
             let ioapic = &mut list[index].ioapic;
+            // SAFETY: `resolve_gsi` only returns pins of this I/O APIC, which the lock makes ours.
             unsafe {
                 ioapic.set_table_entry(pin, entry);
                 if !masked {
@@ -269,6 +278,7 @@ pub struct IoApicLine {
 impl IoApicLine {
     pub(crate) fn set_masked(self, masked: bool) {
         self.manager
+            // SAFETY: `route` resolved `pin` on this I/O APIC, which the lock makes ours.
             .with_pin(self.ioapic, self.pin, |ioapic, pin| unsafe {
                 if masked {
                     ioapic.disable_irq(pin);
@@ -281,6 +291,7 @@ impl IoApicLine {
     /// Masks the line and points it back at the parking vector.
     pub(crate) fn park(self) {
         self.manager
+            // SAFETY: `route` resolved `pin` on this I/O APIC, which the lock makes ours.
             .with_pin(self.ioapic, self.pin, |ioapic, pin| unsafe {
                 ioapic.set_table_entry(pin, parked());
             });
@@ -466,6 +477,12 @@ mod tests {
 }
 
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests {
     use irq_interfaces::{IrqSpec, IrqTarget, Polarity, TriggerMode, x86::IsaIrq};
     use kernel_types::cpu::CpuId;
@@ -479,6 +496,7 @@ mod ktests {
     }
 
     fn entry(mgr: &IoApicManager, index: usize, pin: u8) -> RedirectionTableEntry {
+        // SAFETY: the tests only pass pins this I/O APIC has.
         mgr.with_pin(index, pin, |ioapic, pin| unsafe { ioapic.table_entry(pin) })
     }
 

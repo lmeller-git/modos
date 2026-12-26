@@ -29,6 +29,7 @@ pub(crate) fn get_frame_alloc<'a>()
 /// The global frame allocator, locked for each frame only.
 pub(crate) struct GlobalFrameAlloc;
 
+// SAFETY: forwards to the global `LinkedListFrameAllocator`, which hands out unused frames only.
 unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAlloc {
     fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
         get_frame_alloc().lock().allocate_frame()
@@ -37,6 +38,7 @@ unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAlloc {
 
 impl FrameDeallocator<Size4KiB> for GlobalFrameAlloc {
     unsafe fn deallocate_frame(&mut self, frame: PhysFrame<Size4KiB>) {
+        // SAFETY: the caller guarantees `frame` is unused.
         unsafe { get_frame_alloc().lock().deallocate_frame(frame) };
     }
 }
@@ -137,6 +139,7 @@ impl LinkedListFrameAllocator {
 
         // Pushed from the top, so the batch is handed out in ascending order.
         for frame in region.take_front(FRAMES_PER_BATCH).rev() {
+            // SAFETY: `frame` was just taken out of its region, so nothing else uses it.
             unsafe { self.deallocate_frame(conv::to_x86_frame(frame)) };
         }
         true
@@ -158,11 +161,14 @@ impl FrameDeallocator<Size4KiB> for LinkedListFrameAllocator {
         let next = self
             .head
             .map_or(0, |head| head.as_ptr().expose_provenance());
+        // SAFETY: the caller guarantees `frame` is unused, and the HHDM maps it writable.
         unsafe { addr.write(next) };
         self.head = Some(addr);
     }
 }
 
+// SAFETY: frames come from usable or reclaimed regions, each taken out once, or were freed by a
+// caller who guarantees they are unused.
 unsafe impl FrameAllocator<Size4KiB> for LinkedListFrameAllocator {
     fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
         // get current frame from head and update head to point to next
@@ -172,6 +178,8 @@ unsafe impl FrameAllocator<Size4KiB> for LinkedListFrameAllocator {
         }
         let head = self.head?;
 
+        // SAFETY: entries of the free list are unused, HHDM-mapped frames whose first word is the
+        // link.
         let next = unsafe { head.read() };
         self.head = NonNull::new(core::ptr::with_exposed_provenance_mut(next));
 
@@ -179,6 +187,7 @@ unsafe impl FrameAllocator<Size4KiB> for LinkedListFrameAllocator {
             .hhdm
             .to_phys(VirtAddr::new(head.addr().get()))
             .expect("free list entry outside the HHDM");
+        // SAFETY: the frame was just unlinked, so it is ours, and the HHDM maps it writable.
         unsafe { head.cast::<u8>().write_bytes(0, FRAME_4KIB_SIZE) };
         Some(conv::to_x86_frame(PhysMemoryFrame::down(phys)))
     }
@@ -200,11 +209,13 @@ where
     A: FrameDeallocator<Size4KiB>,
 {
     unsafe fn deallocate(&mut self, frame: PhysMemoryFrame) -> Result<(), FrameDeallocationError> {
+        // SAFETY: the caller guarantees `frame` is unused.
         unsafe { self.0.deallocate_frame(conv::to_x86_frame(frame)) };
         Ok(())
     }
 }
 
+// SAFETY: `head` points into frames the allocator owns, through the HHDM shared by all cores.
 unsafe impl Send for LinkedListFrameAllocator {}
 
 #[cfg(test)]
@@ -248,8 +259,10 @@ mod tests {
     impl Arena {
         fn new(pages: usize) -> Self {
             let layout = Layout::from_size_align(pages * PAGE, PAGE).unwrap();
+            // SAFETY: `pages > 0`, so the layout is not zero-sized.
             let ptr = unsafe { alloc(layout) };
             assert!(!ptr.is_null() && ptr as usize > PHYS_BASE);
+            // SAFETY: the arena was just allocated with this size.
             unsafe { ptr.write_bytes(FILL, pages * PAGE) };
             Self { ptr, pages }
         }
@@ -262,6 +275,8 @@ mod tests {
 
         fn page(&self, phys: usize) -> &[u8] {
             assert!(phys >= PHYS_BASE && phys + PAGE <= PHYS_BASE + self.pages * PAGE);
+            // SAFETY: the page lies inside the arena (asserted), which is initialized and outlives
+            // `self`.
             unsafe { core::slice::from_raw_parts(self.ptr.add(phys - PHYS_BASE), PAGE) }
         }
     }
@@ -269,6 +284,7 @@ mod tests {
     impl Drop for Arena {
         fn drop(&mut self) {
             let layout = Layout::from_size_align(self.pages * PAGE, PAGE).unwrap();
+            // SAFETY: allocated in `new` with this layout.
             unsafe { dealloc(self.ptr, layout) };
         }
     }
@@ -385,7 +401,7 @@ mod tests {
 
         let take = |alloc: &mut LinkedListFrameAllocator, candidates: &BTreeSet<usize>| {
             alloc.allocate_frame().map(|frame| {
-                let phys = frame.start_address().as_u64() as usize;
+                let phys = conv::to_usize(frame.start_address().as_u64());
                 assert!(candidates.contains(&phys), "{phys:#x} is not allocatable");
                 assert!(
                     arena.page(phys).iter().all(|&b| b == 0),
@@ -411,7 +427,9 @@ mod tests {
                 Op::Free(index) if !outstanding.is_empty() => {
                     let phys = outstanding.swap_remove(index.index(outstanding.len()));
                     // Freed frames keep stale data; allocation must clear it.
+                    // SAFETY: the frame was handed out to us, so it is inside the arena and unused.
                     unsafe { arena.ptr.add(phys - PHYS_BASE).write_bytes(0xCD, PAGE) };
+                    // SAFETY: the frame came from `alloc` and is no longer used.
                     unsafe { alloc.deallocate_frame(frame_at(phys)) };
                 }
                 Op::Free(_) => {}
@@ -426,6 +444,7 @@ mod tests {
         }
 
         for phys in outstanding.drain(..) {
+            // SAFETY: the frame came from `alloc` and is no longer used.
             unsafe { alloc.deallocate_frame(frame_at(phys)) };
         }
         let drained: BTreeSet<usize> =
@@ -510,6 +529,8 @@ mod tests {
         let start = arch_interfaces::mm::FrameAllocator::allocate(&mut view)
             .unwrap()
             .get();
+        // SAFETY: the frame came from the allocator and is unused. The second free must be
+        // rejected.
         let free = |view: &mut X86FrameAllocView<'_, _>| unsafe {
             let frame = PhysMemoryFrame::new(start).unwrap();
             arch_interfaces::mm::FrameDeallocator::deallocate(view, frame)
@@ -528,6 +549,12 @@ mod tests {
 }
 
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests {
     use alloc::{collections::BTreeSet, vec::Vec};
 
@@ -626,6 +653,7 @@ mod ktests {
         assert!(frames.iter().all(|&f| allocatable(f)));
 
         let last = frames.pop().expect("non-empty");
+        // SAFETY: allocated above and never used.
         unsafe { X86_64::deallocate(last) }.expect("frame from the allocator");
         assert_eq!(X86_64::allocate(), Some(last));
     }

@@ -25,6 +25,8 @@ pub struct PcX86_64;
 #[cfg(feature = "qemu-platform")]
 impl ShutdownCapability for PcX86_64 {
     fn shutdown(code: ExitCode) -> ! {
+        // SAFETY: port 0xf4 is QEMU's `isa-debug-exit` with this feature, and a write only ends the
+        // VM.
         unsafe {
             use x86_64::instructions::port::Port;
             let mut port = Port::<u32>::new(0xf4);
@@ -89,6 +91,7 @@ impl SerialWriterCapability for PcX86_64 {
 }
 
 static SERIAL: Lazy<Mutex<SerialPort>> = Lazy::new(|| {
+    // SAFETY: 0x3F8 is COM1 on a PC, and only `SERIAL` drives it.
     let mut port = unsafe { SerialPort::new(0x3F8) };
     port.init();
     port.into()

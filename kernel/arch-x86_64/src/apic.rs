@@ -12,6 +12,8 @@ pub(crate) const TICK_PERIOD_MS: u32 = 10;
 ///
 pub(crate) fn init_bsp(lapic_phys: u64, nmi: &LapicNmiTable) -> u32 {
     interrupts::without_interrupts(|| {
+        // SAFETY: every x86_64 CPU has the `IA32_APIC_BASE` MSR, and reading it has no side
+        // effects.
         let msr_phys = unsafe { x2apic::lapic::xapic_base() };
         if msr_phys != lapic_phys {
             early_println!(
@@ -36,6 +38,7 @@ pub(crate) fn init_ap() -> u32 {
 
 /// Start the periodic timer tick on the calling core.
 pub(crate) fn enable_timer() {
+    // SAFETY: `init_idt` installed the timer handler, and this core's IDT is loaded.
     unsafe { timer::start_periodic_timer(TICK_PERIOD_MS) };
 }
 
@@ -112,6 +115,8 @@ pub(crate) mod lapic {
                 Mode::X2Apic
             } else {
                 Mode::XApic {
+                    // SAFETY: `msr_phys` is the base of this machine's lapic registers, one page
+                    // only we access.
                     virt: unsafe { map_no_cache(PhysAddr::new(msr_phys), XAPIC_MMIO_LEN) },
                 }
             }
@@ -121,11 +126,18 @@ pub(crate) mod lapic {
     }
 
     /// Write a lapic register (by xapic MMIO offset) in the active mode.
+    ///
+    /// # Safety
+    ///
+    /// `offset` must name a lapic register that exists in both modes, and `value` must be sound to
+    /// write to it in the lapic's current state.
     unsafe fn write_reg(offset: u32, value: u32) {
         match MODE.get().expect("local apic mode not initialised") {
+            // SAFETY: the caller guarantees the register and value, and x2APIC mode is supported.
             Mode::X2Apic => unsafe {
                 Msr::new(X2APIC_MSR_BASE + (offset >> 4)).write(u64::from(value));
             },
+            // SAFETY: the caller guarantees the register and value, and `virt` maps the lapic page.
             Mode::XApic { virt } => unsafe {
                 virt.as_mut_ptr::<u32>()
                     .byte_add(offset as usize)
@@ -150,6 +162,8 @@ pub(crate) mod lapic {
         }
         let mut lapic = builder.build().expect("failed to build the local apic");
 
+        // SAFETY: `lapic` drives this core's own lapic, and the IDT handles the timer, error and
+        // spurious vectors.
         unsafe {
             // Also masks LINT0/LINT1 and the timer.
             lapic.enable();
@@ -158,8 +172,10 @@ pub(crate) mod lapic {
             // has an error handler; that handler clears the ESR before EOI.
             write_reg(reg::LVT_ERROR, u32::from(InterruptIndex::Error as u8));
         }
+        // SAFETY: the lapic was enabled above.
         let id = unsafe { lapic.id() };
 
+        // SAFETY: the lapic is enabled, and the IDT has an NMI handler for the LINT pins.
         unsafe {
             write_reg(reg::TPR, 0);
 
@@ -197,12 +213,15 @@ pub(crate) mod lapic {
 
     #[inline]
     pub(crate) fn end_interrupt() {
+        // SAFETY: the lapic is this core's own and enabled.
         with_lapic(|l| unsafe { l.end_of_interrupt() });
     }
 
     /// Reads and clears the local APIC error status register.
     pub(crate) fn take_error_flags() -> ErrorFlags {
+        // SAFETY: the lapic is this core's own and enabled.
         let flags = with_lapic(|l| unsafe { l.error_flags() });
+        // SAFETY: any write to the ESR is valid and only clears it.
         unsafe { write_reg(reg::ERROR, 0) };
         flags
     }
@@ -287,6 +306,7 @@ pub(crate) mod timer {
 
     #[inline]
     pub(crate) fn rdtsc_serialized() -> u64 {
+        // SAFETY: every x86_64 CPU has SSE2 (`lfence`) and a TSC, readable in ring 0.
         unsafe {
             core::arch::x86_64::_mm_lfence();
             let t = core::arch::x86_64::_rdtsc();
@@ -351,6 +371,8 @@ pub(crate) mod timer {
         let mut cmd = Port::<u8>::new(0x43);
         let mut ch2 = Port::<u8>::new(0x42);
 
+        // SAFETY: only the BSP touches these PIT channel 2 and port 0x61 registers, during boot.
+        // Bits of port 0x61 other than the gate and speaker are preserved.
         unsafe {
             let b = port_b.read() & !0x03; // GATE2 = 0, speaker off
             port_b.write(b);
@@ -388,7 +410,12 @@ pub(crate) mod timer {
     }
 
     /// Count Lapic timer ticks over `window_tsc` TSC cycles.
+    ///
+    /// # Safety
+    ///
+    /// `l` must be the enabled lapic of this core, with its timer not otherwise in use.
     unsafe fn measure_lapic_once(l: &mut LocalApic, window_tsc: u64) -> u32 {
+        // SAFETY: the caller guarantees `l` is this core's enabled lapic with a free timer.
         unsafe {
             // A masked LVT still counts down; we only need the counter, not interrupts.
             l.disable_timer();
@@ -417,6 +444,7 @@ pub(crate) mod timer {
         let mut samples = [0u32; CAL_TRIALS];
         with_lapic(|l| {
             for sample in &mut samples {
+                // SAFETY: `l` is this core's enabled lapic, and its timer is only started later.
                 *sample = unsafe { measure_lapic_once(l, window_tsc) };
             }
         });
@@ -438,6 +466,7 @@ pub(crate) mod timer {
         let count = per_ms.checked_mul(period_ms).expect("timer count overflow");
         assert!(count != 0);
 
+        // SAFETY: `l` is this core's enabled lapic, and the caller guarantees a timer handler.
         with_lapic(|l| unsafe {
             l.set_timer_mode(TimerMode::Periodic);
             l.set_timer_divide(TIMER_DIVIDE);

@@ -41,8 +41,8 @@ impl<R: RawMutex, T, O> PooledLazyMutex<R, T, O> {
 // Not for every `MPMCQueue`: resizable ones may hold more than their capacity.
 macro_rules! impl_fixed_capacity {
     ($(#[$attr:meta])* [$($generics:tt)*] $queue:ty) => {
-        // SAFETY: `MPMCQueue::pop` is safe to call concurrently, including through shared handles.
         $(#[$attr])*
+        // SAFETY: `MPMCQueue::pop` is safe to call concurrently, including through shared handles.
         unsafe impl<$($generics)*> MPSCQueue for $queue {
             type Item = <Self as MPMCQueue>::Item;
 

@@ -24,11 +24,13 @@ struct Keyboard;
 
 impl IrqHandler for Keyboard {
     fn handle(&self, irq: IrqNum) -> IrqReturn {
+        // SAFETY: reading the i8042 status port has no side effects.
         let status = unsafe { Port::<u8>::new(STATUS_PORT).read() };
         // spurious interrupt
         if status & STATUS_OUTPUT_FULL == 0 {
             return IrqReturn::NotMine;
         }
+        // SAFETY: the output buffer is full, and this driver is the only reader of the data port.
         let scancode = unsafe { Port::<u8>::new(DATA_PORT).read() };
 
         if status & STATUS_AUX == 0 {
@@ -48,9 +50,11 @@ pub(crate) fn init() {
 
     // Drain whatever the controller buffered before the line was routed.
     for _ in 0..16 {
+        // SAFETY: reading the i8042 status port has no side effects.
         if unsafe { Port::<u8>::new(STATUS_PORT).read() } & STATUS_OUTPUT_FULL == 0 {
             break;
         }
+        // SAFETY: the output buffer is full, and this driver is the only reader of the data port.
         _ = unsafe { Port::<u8>::new(DATA_PORT).read() };
     }
 

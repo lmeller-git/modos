@@ -302,6 +302,12 @@ mod tests {
 }
 
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests {
     use alloc::{collections::BTreeSet, vec::Vec};
 

@@ -19,6 +19,7 @@ struct InterruptOnFormat;
 
 impl fmt::Display for InterruptOnFormat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SAFETY: vector 0xff has an IDT handler, which returns with all registers restored.
         unsafe { core::arch::asm!("int 0xff") };
         f.write_str("after the interrupt")
     }

@@ -47,6 +47,7 @@ pub(crate) fn init_idt() {
     let mut idt = InterruptDescriptorTable::new();
 
     idt.breakpoint.set_handler_fn(breakpoint_handler);
+    // SAFETY: `build_tss` maps a separate stack for each of these IST indices on every core.
     unsafe {
         idt.double_fault
             .set_handler_fn(double_fault_handler)
@@ -104,11 +105,13 @@ mod ktests {
     #[kernel_test(should_panic)]
     fn general_protection() {
         let non_canonical = 0x8000_0000_0000_0000 as *const u64;
+        // SAFETY: not sound: faults on purpose, and the handler does not return.
         unsafe { non_canonical.read_volatile() };
     }
 
     #[kernel_test(should_panic)]
     fn breakpoint() {
+        // SAFETY: raises #BP, whose handler does not return.
         unsafe { core::arch::asm!("int3") };
     }
 
@@ -116,6 +119,7 @@ mod ktests {
     #[kernel_test(should_panic)]
     #[expect(clippy::infinite_loop, reason = "the NMI handler panics")]
     fn nmi() {
+        // SAFETY: the lapic is this core's own and enabled, and the IDT handles the NMI.
         with_lapic(|lapic| unsafe {
             let id = lapic.id();
             lapic.send_nmi(id);

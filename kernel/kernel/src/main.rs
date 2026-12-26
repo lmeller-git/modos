@@ -17,8 +17,20 @@ use platform::{
 #[cfg(target_arch = "x86_64")]
 mod i8042;
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests;
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod test_run;
 #[cfg(kernel_test)]
 use test_run::core_main;

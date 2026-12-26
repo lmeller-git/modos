@@ -32,6 +32,8 @@ pub(crate) fn init_pagetable(hhdm: Hhdm, frames: &mut impl FrameAllocator<Size4K
 
     // SAFETY: `root` is the active level 4 table, owned by `PAGETABLE` from here on.
     let level_4_table = unsafe { table(hhdm, root).as_mut() };
+    // SAFETY: `level_4_table` is the active table, and the HHDM maps every page table frame at
+    // `offset`.
     PAGETABLE.init_once(|| unsafe {
         Mutex::new(OffsetPageTable::new(
             level_4_table,
@@ -50,6 +52,7 @@ pub(crate) unsafe fn activate() {
     let root =
         core::ptr::from_ref(table.level_4_table()).addr() as u64 - table.phys_offset().as_u64();
     let root = PhysFrame::containing_address(x86_64::PhysAddr::new(root));
+    // SAFETY: the caller guarantees the tables map the code and stack this core runs on.
     unsafe { Cr3::write(root, Cr3::read().1) };
 }
 
@@ -93,6 +96,12 @@ fn table(hhdm: Hhdm, frame: PhysFrame) -> core::ptr::NonNull<PageTable> {
 }
 
 #[cfg(kernel_test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 mod ktests {
     use alloc::{collections::BTreeSet, vec::Vec};
 
@@ -130,6 +139,7 @@ mod ktests {
     fn map(slot: usize, flags: PageFlags) -> (VirtMemoryFrame, PhysMemoryFrame) {
         let page = scratch_page(slot);
         let frame = X86_64::allocate().expect("a free frame");
+        // SAFETY: the frame was just allocated, and the scratch page is used by this test only.
         let flush = unsafe { X86_64::map_to_global(page, frame, flags) }.expect("page unmapped");
         X86_64::flush(flush).expect("local flush");
         (page, frame)
@@ -151,16 +161,20 @@ mod ktests {
     #[kernel_test]
     fn map_unmap() {
         let (page, frame) = map(0, RW);
+        // SAFETY: `page` is mapped writable and only used here.
         unsafe { page.get().as_mut_ptr::<u64>().write_volatile(PATTERN) };
         // SAFETY: the frame is mapped and owned by this test.
         assert_eq!(unsafe { hhdm_ptr::<u64>(frame).read_volatile() }, PATTERN);
 
         let other = X86_64::allocate().expect("a free frame");
+        // SAFETY: must fail: `page` is mapped. `other` is unused either way.
         assert!(unsafe { X86_64::map_to_global(page, other, RW) }.is_err());
+        // SAFETY: allocated above and never mapped.
         unsafe { X86_64::deallocate(other) }.expect("frame from the allocator");
 
         assert_eq!(unmap(page).ok(), Some(frame));
         assert!(unmap(page).is_err());
+        // SAFETY: the frame was only reachable through `page`, which is gone.
         unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
 
         // The page can be mapped again once it is free.
@@ -177,6 +191,7 @@ mod ktests {
             frame: PhysMemoryFrame,
         ) -> Result<(), FrameDeallocationError> {
             self.0.push(frame);
+            // SAFETY: the caller guarantees `frame` is unused.
             unsafe { X86_64::deallocate(frame) }
         }
     }
@@ -197,6 +212,7 @@ mod ktests {
         let (unmapped, flush) = X86_64::unmap(page, &mut freed).expect("page mapped");
         X86_64::flush(flush).expect("local flush");
         assert_eq!(unmapped, frame);
+        // SAFETY: the frame was only reachable through `page`, which is gone.
         unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
 
         assert_eq!(tables(), before);
@@ -208,23 +224,28 @@ mod ktests {
     fn unmapped_faults() {
         let (page, _) = map(1, RW);
         release(page);
+        // SAFETY: not sound: faults on purpose, and the handler does not return.
         unsafe { page.get().as_ptr::<u64>().read_volatile() };
     }
 
     #[kernel_test(should_panic)]
     fn read_only_faults() {
         let (page, frame) = map(2, PageFlags::PRESENT | PageFlags::NO_EXECUTE);
+        // SAFETY: the frame is owned by this test, and the HHDM maps it writable.
         unsafe { hhdm_ptr::<u64>(frame).write_volatile(PATTERN) };
         assert_eq!(
+            // SAFETY: `page` maps the frame initialized above.
             unsafe { page.get().as_ptr::<u64>().read_volatile() },
             PATTERN
         );
+        // SAFETY: not sound: faults on purpose, and the handler does not return.
         unsafe { page.get().as_mut_ptr::<u64>().write_volatile(0) };
     }
 
     /// Writes `ret` to scratch page `slot`, mapped with `flags`, and calls it.
     fn call_page(slot: usize, flags: PageFlags) -> VirtMemoryFrame {
         let (page, frame) = map(slot, flags);
+        // SAFETY: `map` just allocated the frame, and the HHDM maps it writable.
         unsafe { hhdm_ptr::<u8>(frame).write_volatile(RET) };
         // SAFETY: the page holds a single `ret`.
         let code: extern "C" fn() = unsafe { core::mem::transmute(page.get().as_ptr::<u8>()) };

@@ -21,6 +21,7 @@ impl PcX86_64 {
         rsdp: PhysAddr,
         nanos_since_boot: NanosFn,
     ) -> Result<InterruptConfig, InterruptConfigError> {
+        // SAFETY: the caller upholds the same contract.
         unsafe { kernel_acpi::parse(hhdm, rsdp, nanos_since_boot) }.map_err(Into::into)
     }
 
