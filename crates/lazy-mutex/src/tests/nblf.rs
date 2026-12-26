@@ -77,3 +77,25 @@ mod pooled {
         assert_eq!(*m.lock(), [2, 0]);
     }
 }
+
+#[cfg(feature = "pool")]
+mod pooled_static {
+    use nblf_queue::PooledStaticQueue;
+
+    use super::*;
+
+    #[test]
+    fn full_impl() {
+        full(PooledStaticQueue::<_, 3>::new(), 3);
+    }
+
+    #[test]
+    fn mpsc_impl() {
+        mpsc(PooledStaticQueue::<_, 3>::new());
+    }
+
+    #[test]
+    fn visible_impl() {
+        visible(PooledStaticQueue::<_, 64>::new());
+    }
+}
