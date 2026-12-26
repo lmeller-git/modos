@@ -1,5 +1,5 @@
 use conquer_once::spin::OnceCell;
-use kernel_types::{addr::PhysAddr, hhdm::Hhdm};
+use kernel_types::{addr::PhysAddr, frame::PhysMemoryFrame, hhdm::Hhdm};
 use x86_64::{
     VirtAddr,
     registers::control::Cr3,
@@ -10,10 +10,60 @@ use x86_64::{
         PageTableFlags,
         PhysFrame,
         Size4KiB,
+        mapper,
     },
 };
 
 use crate::{IrqSpinMutex, conv};
+
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum MapError {
+    #[error("the page table is not initialised")]
+    NotInitialized,
+    #[error("no frame for a new page table")]
+    FrameAllocation,
+    #[error("the page is part of a mapped huge page")]
+    HugePage,
+    #[error("the page is already mapped, requested {requested:?}")]
+    AlreadyMapped { requested: PhysMemoryFrame },
+}
+
+impl From<mapper::MapToError<Size4KiB>> for MapError {
+    fn from(err: mapper::MapToError<Size4KiB>) -> Self {
+        use mapper::MapToError;
+        match err {
+            MapToError::FrameAllocationFailed => Self::FrameAllocation,
+            MapToError::ParentEntryHugePage => Self::HugePage,
+            MapToError::PageAlreadyMapped(frame) => Self::AlreadyMapped {
+                requested: conv::from_x86_frame(frame),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum UnmapError {
+    #[error("the page table is not initialised")]
+    NotInitialized,
+    #[error("the page is part of a mapped huge page")]
+    HugePage,
+    #[error("the page is not mapped")]
+    NotMapped,
+    #[error("the page table entry holds the invalid address {0:?}")]
+    InvalidFrame(PhysAddr),
+}
+
+impl From<mapper::UnmapError> for UnmapError {
+    fn from(err: mapper::UnmapError) -> Self {
+        match err {
+            mapper::UnmapError::ParentEntryHugePage => Self::HugePage,
+            mapper::UnmapError::PageNotMapped => Self::NotMapped,
+            mapper::UnmapError::InvalidFrameAddress(addr) => {
+                Self::InvalidFrame(PhysAddr::new(conv::to_usize(addr.as_u64())))
+            }
+        }
+    }
+}
 
 pub(crate) static PAGETABLE: OnceCell<IrqSpinMutex<OffsetPageTable<'static>>> = OnceCell::uninit();
 
@@ -105,25 +155,25 @@ mod ktests {
     use alloc::{collections::BTreeSet, vec::Vec};
 
     use arch_interfaces::mm::{
+        FrameAllocator,
         FrameAllocatorCapability,
-        FrameDeallocationError,
         FrameDeallocator,
         FrameDeallocatorCapability,
         MemMapperCapability,
         MemUnmapperCapability,
         PageFlags,
-        PageTableError,
         TLBFlushCapability,
     };
     use kernel_types::{
-        addr::PhysAddr,
+        addr::{PhysAddr, VirtAddr},
         frame::{FRAME_4KIB_SIZE, PhysMemoryFrame, VirtMemoryFrame},
     };
     use ktest::kernel_test;
 
+    use super::{MapError, UnmapError};
     use crate::{
         X86_64,
-        frame::{GlobalFrameAlloc, X86FrameAllocView},
+        frame::{FrameAllocError, FrameDeallocError, GlobalFrameAlloc, X86FrameAllocView},
         ktest_util::{hhdm_ptr, scratch_page, table_frames},
     };
 
@@ -140,13 +190,13 @@ mod ktests {
         let frame = X86_64::allocate().expect("a free frame");
         // SAFETY: the frame was just allocated, and the scratch page is used by this test only.
         let flush = unsafe { X86_64::map_to_global(page, frame, flags) }.expect("page unmapped");
-        X86_64::flush(flush).expect("local flush");
+        X86_64::flush(flush);
         (page, frame)
     }
 
-    fn unmap(page: VirtMemoryFrame) -> Result<PhysMemoryFrame, PageTableError> {
+    fn unmap(page: VirtMemoryFrame) -> Result<PhysMemoryFrame, UnmapError> {
         let (frame, flush) = X86_64::unmap(page, &mut X86FrameAllocView(&mut GlobalFrameAlloc))?;
-        X86_64::flush(flush).expect("local flush");
+        X86_64::flush(flush);
         Ok(frame)
     }
 
@@ -167,12 +217,13 @@ mod ktests {
 
         let other = X86_64::allocate().expect("a free frame");
         // SAFETY: must fail: `page` is mapped. `other` is unused either way.
-        assert!(unsafe { X86_64::map_to_global(page, other, RW) }.is_err());
+        let err = unsafe { X86_64::map_to_global(page, other, RW) }.err();
+        assert_eq!(err, Some(MapError::AlreadyMapped { requested: other }));
         // SAFETY: allocated above and never mapped.
         unsafe { X86_64::deallocate(other) }.expect("frame from the allocator");
 
-        assert_eq!(unmap(page).ok(), Some(frame));
-        assert!(unmap(page).is_err());
+        assert_eq!(unmap(page), Ok(frame));
+        assert_eq!(unmap(page), Err(UnmapError::NotMapped));
         // SAFETY: the frame was only reachable through `page`, which is gone.
         unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
 
@@ -181,14 +232,50 @@ mod ktests {
         release(page);
     }
 
+    /// An allocator with nothing left.
+    struct Empty;
+
+    impl FrameAllocator<FRAME_4KIB_SIZE> for Empty {
+        type Error = FrameAllocError;
+
+        fn allocate(&mut self) -> Result<PhysMemoryFrame, Self::Error> {
+            Err(FrameAllocError::Exhausted)
+        }
+    }
+
+    /// Mapping without a frame for the missing tables fails and leaves the page unmapped.
+    #[kernel_test]
+    fn no_table_frame() {
+        let page = scratch_page(6);
+        let frame = X86_64::allocate().expect("a free frame");
+        // SAFETY: the frame was just allocated, and the scratch page is used by this test only.
+        let err = unsafe { X86_64::map_to(page, frame, RW, &mut Empty) }.err();
+        assert_eq!(err, Some(MapError::FrameAllocation));
+        assert_eq!(unmap(page), Err(UnmapError::NotMapped));
+        // SAFETY: allocated above and never mapped.
+        unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
+    }
+
+    /// The HHDM uses huge pages, which can neither be mapped into nor unmapped by 4 KiB page.
+    #[kernel_test]
+    fn huge_page() {
+        let frame = X86_64::allocate().expect("a free frame");
+        let page = VirtMemoryFrame::down(VirtAddr::new(hhdm_ptr::<u8>(frame).addr().get()));
+        // SAFETY: must fail: a huge page covers `page`. `frame` is unused either way.
+        let err = unsafe { X86_64::map_to_global(page, frame, RW) }.err();
+        assert_eq!(err, Some(MapError::HugePage));
+        assert_eq!(unmap(page), Err(UnmapError::HugePage));
+        // SAFETY: allocated above and never mapped.
+        unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");
+    }
+
     /// Frees, through `X86_64`, and records what `unmap` hands back.
     struct Recording(Vec<PhysMemoryFrame>);
 
     impl FrameDeallocator<FRAME_4KIB_SIZE> for Recording {
-        unsafe fn deallocate(
-            &mut self,
-            frame: PhysMemoryFrame,
-        ) -> Result<(), FrameDeallocationError> {
+        type Error = FrameDeallocError;
+
+        unsafe fn deallocate(&mut self, frame: PhysMemoryFrame) -> Result<(), Self::Error> {
             self.0.push(frame);
             // SAFETY: the caller guarantees `frame` is unused.
             unsafe { X86_64::deallocate(frame) }
@@ -209,7 +296,7 @@ mod ktests {
 
         let mut freed = Recording(Vec::new());
         let (unmapped, flush) = X86_64::unmap(page, &mut freed).expect("page mapped");
-        X86_64::flush(flush).expect("local flush");
+        X86_64::flush(flush);
         assert_eq!(unmapped, frame);
         // SAFETY: the frame was only reachable through `page`, which is gone.
         unsafe { X86_64::deallocate(frame) }.expect("frame from the allocator");

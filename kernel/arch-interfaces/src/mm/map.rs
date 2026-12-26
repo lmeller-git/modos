@@ -1,6 +1,7 @@
+use core::error::Error;
+
 use derive_more::Display;
 use kernel_types::frame::{FRAME_4KIB_SIZE, PhysMemoryFrame, VirtMemoryFrame};
-use thiserror::Error;
 
 use crate::mm::{FrameDeallocator, allocr::FrameAllocator};
 
@@ -82,26 +83,11 @@ bitflags::bitflags! {
     }
 }
 
-#[derive(Error, Debug)]
-pub enum PageTableError {
-    #[error(transparent)]
-    Simple(PageTableErrorKind),
-    #[error("Custom error with kind: {}, msg: {}", kind, msg)]
-    Custom {
-        kind: PageTableErrorKind,
-        msg: &'static str,
-    },
-}
-
-#[derive(Error, Debug)]
-pub enum PageTableErrorKind {
-    #[error("No error")]
-    None,
-}
-
 pub trait MemMapperCapability<const FRAME_SIZE: usize = FRAME_4KIB_SIZE>:
     TLBFlushCapability
 {
+    type Error: Error + Send + Sync + 'static;
+
     /// # Safety
     /// The caller needs to ensure that the frame we are mapping the virtual memory onto is not currently used.
     unsafe fn map_to(
@@ -109,7 +95,7 @@ pub trait MemMapperCapability<const FRAME_SIZE: usize = FRAME_4KIB_SIZE>:
         frame: PhysMemoryFrame<FRAME_SIZE>,
         flags: PageFlags,
         frame_allocator: &mut impl FrameAllocator<FRAME_SIZE>,
-    ) -> Result<Self::Flush, PageTableError>;
+    ) -> Result<Self::Flush, Self::Error>;
 
     /// # Safety
     /// The caller needs to ensure that the frame we are mapping the virtual memory onto is not currently used.
@@ -117,27 +103,23 @@ pub trait MemMapperCapability<const FRAME_SIZE: usize = FRAME_4KIB_SIZE>:
         page: VirtMemoryFrame<FRAME_SIZE>,
         frame: PhysMemoryFrame<FRAME_SIZE>,
         flags: PageFlags,
-    ) -> Result<Self::Flush, PageTableError>;
+    ) -> Result<Self::Flush, Self::Error>;
 }
 
 pub trait MemUnmapperCapability<const FRAME_SIZE: usize = FRAME_4KIB_SIZE>:
     TLBFlushCapability
 {
+    type Error: Error + Send + Sync + 'static;
+
     fn unmap(
         page: VirtMemoryFrame<FRAME_SIZE>,
         frame_deallocator: &mut impl FrameDeallocator<FRAME_SIZE>,
-    ) -> Result<(PhysMemoryFrame<FRAME_SIZE>, Self::Flush), PageTableError>;
-}
-
-#[derive(Debug, thiserror::Error, PartialEq, PartialOrd, Clone)]
-pub enum FlushError {
-    #[error("Unknown flush eror: {}", msg)]
-    Unknonw { msg: &'static str },
+    ) -> Result<(PhysMemoryFrame<FRAME_SIZE>, Self::Flush), Self::Error>;
 }
 
 pub trait TLBFlushCapability {
     type Flush;
-    fn flush(flush: Self::Flush) -> Result<(), FlushError>;
+    fn flush(flush: Self::Flush);
 }
 
 #[cfg(test)]

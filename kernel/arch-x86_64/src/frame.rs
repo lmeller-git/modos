@@ -1,6 +1,5 @@
 use core::ptr::NonNull;
 
-use arch_interfaces::mm::FrameDeallocationError;
 use boot::memmap::{MemoryMap, RegionKind};
 use conquer_once::spin::OnceCell;
 use kernel_types::{
@@ -11,6 +10,20 @@ use kernel_types::{
 use x86_64::structures::paging::{FrameAllocator, FrameDeallocator, PhysFrame, Size4KiB};
 
 use crate::{IrqSpinMutex, conv};
+
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum FrameAllocError {
+    #[error("the frame allocator is not initialised")]
+    NotInitialized,
+    #[error("no free physical frame is left")]
+    Exhausted,
+}
+
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum FrameDeallocError {
+    #[error("the frame allocator is not initialised")]
+    NotInitialized,
+}
 
 /// Innermost lock: no other lock is taken while it is held. Mappers allocate through
 /// [`GlobalFrameAlloc`], which locks it per call.
@@ -199,8 +212,13 @@ impl<'a, A> arch_interfaces::mm::FrameAllocator<FRAME_4KIB_SIZE> for X86FrameAll
 where
     A: FrameAllocator<Size4KiB>,
 {
-    fn allocate(&mut self) -> Option<PhysMemoryFrame> {
-        self.0.allocate_frame().map(conv::from_x86_frame)
+    type Error = FrameAllocError;
+
+    fn allocate(&mut self) -> Result<PhysMemoryFrame, Self::Error> {
+        self.0
+            .allocate_frame()
+            .map(conv::from_x86_frame)
+            .ok_or(FrameAllocError::Exhausted)
     }
 }
 
@@ -208,7 +226,9 @@ impl<'a, A> arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE> for X86FrameA
 where
     A: FrameDeallocator<Size4KiB>,
 {
-    unsafe fn deallocate(&mut self, frame: PhysMemoryFrame) -> Result<(), FrameDeallocationError> {
+    type Error = FrameDeallocError;
+
+    unsafe fn deallocate(&mut self, frame: PhysMemoryFrame) -> Result<(), Self::Error> {
         // SAFETY: the caller guarantees `frame` is unused.
         unsafe { self.0.deallocate_frame(conv::to_x86_frame(frame)) };
         Ok(())
@@ -535,8 +555,8 @@ mod tests {
             let frame = PhysMemoryFrame::new(start).unwrap();
             arch_interfaces::mm::FrameDeallocator::deallocate(view, frame)
         };
-        assert_eq!(free(&mut view), Ok(()));
-        assert_eq!(free(&mut view), Err(FrameDeallocationError::DoubleFree));
+        assert!(free(&mut view).is_ok());
+        assert!(free(&mut view).is_err());
     }
 
     /// A region larger than one refill batch.
@@ -563,6 +583,7 @@ mod ktests {
     use kernel_types::frame::{FRAME_4KIB_SIZE, PhysMemoryFrame};
     use ktest::kernel_test;
 
+    use super::FrameAllocError;
     use crate::{
         X86_64,
         ktest_util::{hhdm_ptr, region_kind, table_frames},
@@ -645,9 +666,13 @@ mod ktests {
     #[kernel_test(qemu_args = ["-m", "256M"], clean_after, timeout_ms = 120000)]
     fn exhaustion() {
         let mut frames = Vec::new();
-        while let Some(frame) = X86_64::allocate() {
-            frames.push(frame);
-        }
+        let err = loop {
+            match X86_64::allocate() {
+                Ok(frame) => frames.push(frame),
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err, FrameAllocError::Exhausted);
         assert!(!frames.is_empty());
         assert!(distinct(&frames), "a frame was handed out twice");
         assert!(frames.iter().all(|&f| allocatable(f)));
@@ -655,6 +680,6 @@ mod ktests {
         let last = frames.pop().expect("non-empty");
         // SAFETY: allocated above and never used.
         unsafe { X86_64::deallocate(last) }.expect("frame from the allocator");
-        assert_eq!(X86_64::allocate(), Some(last));
+        assert_eq!(X86_64::allocate(), Ok(last));
     }
 }

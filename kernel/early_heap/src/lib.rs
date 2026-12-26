@@ -7,7 +7,7 @@ extern crate std;
 
 use arch::{
     TargetArch,
-    interface::mm::{FrameAllocatorCapability, MemMapperCapability, PageFlags},
+    interface::mm::{FrameAllocatorCapability, MemMapperCapability, PageFlags, TLBFlushCapability},
 };
 use kernel_types::{addr::VirtAddr, frame::VirtMemoryFrame};
 use mem_layout::{KERNEL_HEAP_SIZE, KERNEL_HEAP_START};
@@ -250,9 +250,9 @@ pub fn init(alloc: &SafeHeap) {
         let flags =
             PageFlags::PRESENT | PageFlags::WRITABLE | PageFlags::GLOBAL | PageFlags::NO_EXECUTE;
         // SAFETY: the frame was just allocated, and the heap's pages are mapped only here.
-        unsafe { TargetArch::map_to_global(page, frame, flags) }
-            .expect("the heap is mapped once")
-            .flush();
+        let flush = unsafe { TargetArch::map_to_global(page, frame, flags) }
+            .expect("the heap is mapped once");
+        TargetArch::flush(flush);
     }
     // SAFETY: the loop above mapped the whole range, and nothing else uses it.
     unsafe { alloc.init(KERNEL_HEAP_START as *mut u8, KERNEL_HEAP_SIZE) };

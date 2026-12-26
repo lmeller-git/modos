@@ -18,14 +18,10 @@ use arch_interfaces::{
     init::InitCapability,
     interrupt::InterruptHandlerCapability,
     mm::{
-        FlushError,
         FrameAllocatorCapability,
-        FrameDeallocationError,
         FrameDeallocatorCapability,
         MemMapperCapability,
         MemUnmapperCapability,
-        PageTableError,
-        PageTableErrorKind,
         TLBFlushCapability,
     },
 };
@@ -80,6 +76,9 @@ mod ktest_util;
 pub(crate) mod mmio;
 pub(crate) mod page;
 mod stack;
+
+pub use frame::{FrameAllocError, FrameDeallocError};
+pub use page::{MapError, UnmapError};
 
 /// Capability provider for x86_64 targets
 pub struct X86_64;
@@ -388,22 +387,28 @@ extern "C" fn ap_main(my_packet: &'static mut CPUStartupData) -> ! {
 }
 
 impl FrameAllocatorCapability<FRAME_4KIB_SIZE> for X86_64 {
-    fn allocate() -> Option<PhysMemoryFrame> {
-        frame::get_frame_alloc()
+    type Error = FrameAllocError;
+
+    fn allocate() -> Result<PhysMemoryFrame, Self::Error> {
+        frame::FRAME_ALLOC
+            .get()
+            .ok_or(FrameAllocError::NotInitialized)?
             .lock()
             .allocate_frame()
             .map(conv::from_x86_frame)
+            .ok_or(FrameAllocError::Exhausted)
     }
 }
 
 impl FrameDeallocatorCapability<FRAME_4KIB_SIZE> for X86_64 {
-    unsafe fn deallocate(frame: PhysMemoryFrame) -> Result<(), FrameDeallocationError> {
+    type Error = FrameDeallocError;
+
+    unsafe fn deallocate(frame: PhysMemoryFrame) -> Result<(), Self::Error> {
+        let frames = frame::FRAME_ALLOC
+            .get()
+            .ok_or(FrameDeallocError::NotInitialized)?;
         // SAFETY: the caller guarantees `frame` is unused.
-        unsafe {
-            frame::get_frame_alloc()
-                .lock()
-                .deallocate_frame(conv::to_x86_frame(frame));
-        };
+        unsafe { frames.lock().deallocate_frame(conv::to_x86_frame(frame)) };
         Ok(())
     }
 }
@@ -416,7 +421,8 @@ where
     T: arch_interfaces::mm::FrameAllocator<FRAME_4KIB_SIZE>,
 {
     fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
-        self.0.allocate().map(conv::to_x86_frame)
+        // The mapper API has no room for the cause.
+        self.0.allocate().ok().map(conv::to_x86_frame)
     }
 }
 
@@ -432,31 +438,32 @@ where
 }
 
 impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
+    type Error = MapError;
+
     unsafe fn map_to(
         page: VirtMemoryFrame,
         frame: PhysMemoryFrame,
         flags: arch_interfaces::mm::PageFlags,
         frame_allocator: &mut impl arch_interfaces::mm::FrameAllocator<FRAME_4KIB_SIZE>,
-    ) -> Result<Self::Flush, PageTableError> {
+    ) -> Result<Self::Flush, Self::Error> {
+        let table = page::PAGETABLE.get().ok_or(MapError::NotInitialized)?;
         // SAFETY: the caller guarantees `frame` is unused.
-        unsafe {
-            page::get_pagetable()
-                .lock()
-                .map_to(
-                    conv::to_x86_page(page),
-                    conv::to_x86_frame(frame),
-                    page_table_flags(flags),
-                    &mut FrameAllocView(frame_allocator),
-                )
-                .map_err(|_| PageTableError::Simple(PageTableErrorKind::None))
-        }
+        let flush = unsafe {
+            table.lock().map_to(
+                conv::to_x86_page(page),
+                conv::to_x86_frame(frame),
+                page_table_flags(flags),
+                &mut FrameAllocView(frame_allocator),
+            )
+        }?;
+        Ok(flush)
     }
 
     unsafe fn map_to_global(
         page: VirtMemoryFrame,
         frame: PhysMemoryFrame,
         flags: arch_interfaces::mm::PageFlags,
-    ) -> Result<Self::Flush, PageTableError> {
+    ) -> Result<Self::Flush, Self::Error> {
         // SAFETY: the caller guarantees `frame` is unused.
         unsafe {
             Self::map_to(
@@ -470,15 +477,18 @@ impl MemMapperCapability<FRAME_4KIB_SIZE> for X86_64 {
 }
 
 impl MemUnmapperCapability<FRAME_4KIB_SIZE> for X86_64 {
+    type Error = UnmapError;
+
     fn unmap(
         page: VirtMemoryFrame,
         frame_deallocator: &mut impl arch_interfaces::mm::FrameDeallocator<FRAME_4KIB_SIZE>,
-    ) -> Result<(PhysMemoryFrame, Self::Flush), PageTableError> {
+    ) -> Result<(PhysMemoryFrame, Self::Flush), Self::Error> {
         let page = conv::to_x86_page(page);
-        let mut table = page::get_pagetable().lock();
-        let (frame, flush) = table
-            .unmap(page)
-            .map_err(|_| PageTableError::Simple(PageTableErrorKind::None))?;
+        let mut table = page::PAGETABLE
+            .get()
+            .ok_or(UnmapError::NotInitialized)?
+            .lock();
+        let (frame, flush) = table.unmap(page)?;
         // Frees the tables this left empty. The returned flush (`invlpg`) also drops the
         // paging-structure cache entries for `page`.
         // SAFETY: only this hierarchy references its tables, and the lock is held.
@@ -495,9 +505,8 @@ impl MemUnmapperCapability<FRAME_4KIB_SIZE> for X86_64 {
 impl TLBFlushCapability for X86_64 {
     type Flush = MapperFlush<Size4KiB>;
 
-    fn flush(flush: Self::Flush) -> Result<(), FlushError> {
+    fn flush(flush: Self::Flush) {
         flush.flush();
-        Ok(())
     }
 }
 
