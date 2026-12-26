@@ -48,6 +48,9 @@ unsafe impl<R: IrqSafeRawMutex, I: InterruptHandlerCapability> RawMutex for RawI
     };
 
     fn lock(&self) -> Self::Guard {
+        // Note that we are waiting with disabled interrupts here. This could be bad if we could yield or do other work instead.
+        // Currently we cannot yield, so it doesnt really matter.
+        // An implementation based on retrying try_lock could get around this, but would also loose any fairness guarantees from the raw lock().
         let irq = SavedIrq::disable::<I>();
         IrqGuard::new(self.inner.lock(), irq)
     }

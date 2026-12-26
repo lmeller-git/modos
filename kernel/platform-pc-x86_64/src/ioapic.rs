@@ -12,8 +12,9 @@ use irq_interfaces::{
     x86::{IoApicInfo, IsaIrq, IsaOverride},
 };
 use kernel_acpi::{InterruptConfig, MapMmioFn};
+use kernel_sync::SpinMutex;
 use kernel_types::cpu::CpuId;
-use spin::{Mutex, Once};
+use spin::Once;
 use x2apic::ioapic::{IoApic, IrqFlags, IrqMode, RedirectionTableEntry};
 use x86_64::instructions::interrupts;
 
@@ -53,7 +54,7 @@ struct ManagedIoApic {
 unsafe impl Send for ManagedIoApic {}
 
 pub(crate) struct IoApicManager {
-    ioapics: Mutex<Vec<ManagedIoApic>>,
+    ioapics: SpinMutex<Vec<ManagedIoApic>>,
     overrides: Vec<IsaOverride>,
     /// GSIs firmware reserved for NMI delivery. Line uniqueness among drivers is the `irq` core's
     /// job, but only the platform knows these.
@@ -168,7 +169,7 @@ impl IoApicManager {
             .collect();
 
         Self {
-            ioapics: Mutex::new(ioapics),
+            ioapics: SpinMutex::new(ioapics),
             overrides: config.overrides.clone(),
             reserved: config.nmi_sources.iter().map(|n| n.line.hwirq).collect(),
             dests: xapic_dests(cpus),
@@ -338,7 +339,7 @@ mod tests {
         cpus: &[(usize, u32)],
     ) -> IoApicManager {
         IoApicManager {
-            ioapics: Mutex::new(Vec::new()),
+            ioapics: SpinMutex::new(Vec::new()),
             overrides,
             reserved,
             dests: xapic_dests(

@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 kernel-types = { path = "../kernel-types" }
-spin = { workspace = true }
+kernel-sync = { path = "../kernel-sync" }
 x86_64 = { workspace = true }
 boot = { path = "../boot" }
 raw-cpuid = "11.5.0"

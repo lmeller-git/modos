@@ -12,12 +12,13 @@ use core::fmt::Write;
 
 pub use ioapic::IoApicLine;
 pub use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
+use kernel_sync::SpinMutex;
 use platform_interfaces::{
     debug::DebugOutCapability,
     power::{ExitCode, ShutdownCapability},
     serial::{SerialWriteError, SerialWriterCapability},
 };
-use spin::{Lazy, Mutex};
+use spin::Lazy;
 use uart_16550::SerialPort;
 
 pub struct PcX86_64;
@@ -90,7 +91,7 @@ impl SerialWriterCapability for PcX86_64 {
     }
 }
 
-static SERIAL: Lazy<Mutex<SerialPort>> = Lazy::new(|| {
+static SERIAL: Lazy<SpinMutex<SerialPort>> = Lazy::new(|| {
     // SAFETY: 0x3F8 is COM1 on a PC, and only `SERIAL` drives it.
     let mut port = unsafe { SerialPort::new(0x3F8) };
     port.init();

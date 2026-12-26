@@ -6,11 +6,11 @@
 use alloc::collections::BTreeSet;
 
 use arch::{TargetArch, interface::interrupt::InterruptHandlerCapability};
-use spin::Mutex;
+use kernel_sync::SpinMutex;
 
 use crate::IrqError;
 
-static CLAIMED: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+static CLAIMED: SpinMutex<BTreeSet<u32>> = SpinMutex::new(BTreeSet::new());
 
 /// Exclusive claim on a hardware line. Released on drop.
 #[derive(Debug)]
