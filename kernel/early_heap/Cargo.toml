@@ -14,7 +14,7 @@ categories.workspace = true
 kernel-types = { path = "../kernel-types" }
 arch = { path = "../arch" }
 linked_list_allocator = "0.10.5"
-spin = { workspace = true }
+kernel-sync = { path = "../kernel-sync" }
 mem-layout = { path = "../mem-layout" }
 
 [target.'cfg(kernel_test)'.dependencies]

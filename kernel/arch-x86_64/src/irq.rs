@@ -10,8 +10,8 @@ use arch_interfaces::{
 };
 use core_local::CLSLazyPtr;
 use early_log::early_println;
+use kernel_sync::SpinMutex;
 use kernel_types::cpu::CpuId;
-use spin::Mutex;
 use x86_64::{
     instructions::interrupts,
     structures::idt::{InterruptStackFrame, PageFaultErrorCode},
@@ -28,7 +28,7 @@ static ENTRY: CLSLazyPtr<fn(IrqTarget)> = CLSLazyPtr::new();
 // TODO: use an atomic map
 /// Vectors handed out by [`IrqDeliveryCapability::alloc_target`].
 #[core_local::core_local(remote)]
-static VECTORS: CLSLazyPtr<Mutex<VectorMap>> = CLSLazyPtr::new();
+static VECTORS: CLSLazyPtr<SpinMutex<VectorMap>> = CLSLazyPtr::new();
 
 /// [`Affinity::Any`] scheduler.
 static NEXT_CPU: AtomicUsize = AtomicUsize::new(0);

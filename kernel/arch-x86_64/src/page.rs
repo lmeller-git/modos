@@ -1,6 +1,6 @@
 use conquer_once::spin::OnceCell;
+use kernel_sync::SpinMutex;
 use kernel_types::{addr::PhysAddr, hhdm::Hhdm};
-use spin::Mutex;
 use x86_64::{
     VirtAddr,
     registers::control::Cr3,
@@ -16,9 +16,9 @@ use x86_64::{
 
 use crate::conv;
 
-pub(crate) static PAGETABLE: OnceCell<Mutex<OffsetPageTable<'static>>> = OnceCell::uninit();
+pub(crate) static PAGETABLE: OnceCell<SpinMutex<OffsetPageTable<'static>>> = OnceCell::uninit();
 
-pub(crate) fn get_pagetable<'a>() -> &'a Mutex<OffsetPageTable<'static>> {
+pub(crate) fn get_pagetable<'a>() -> &'a SpinMutex<OffsetPageTable<'static>> {
     PAGETABLE.get().expect("page table not initialised")
 }
 
@@ -35,7 +35,7 @@ pub(crate) fn init_pagetable(hhdm: Hhdm, frames: &mut impl FrameAllocator<Size4K
     // SAFETY: `level_4_table` is the active table, and the HHDM maps every page table frame at
     // `offset`.
     PAGETABLE.init_once(|| unsafe {
-        Mutex::new(OffsetPageTable::new(
+        SpinMutex::new(OffsetPageTable::new(
             level_4_table,
             VirtAddr::new(hhdm.offset() as u64),
         ))

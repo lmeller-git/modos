@@ -112,13 +112,13 @@ dependencies = [
  "core_local",
  "early-log",
  "irq-interfaces",
+ "kernel-sync",
  "kernel-types",
  "ktest",
  "mem-layout",
  "platform",
  "proptest",
  "raw-cpuid 11.6.0",
- "spin",
  "test-host",
  "x2apic",
  "x86_64",
@@ -397,12 +397,12 @@ name = "early_heap"
 version = "0.1.0"
 dependencies = [
  "arch",
+ "kernel-sync",
  "kernel-types",
  "ktest",
  "linked_list_allocator",
  "mem-layout",
  "proptest",
- "spin",
  "test-host",
 ]
 
@@ -513,10 +513,10 @@ dependencies = [
  "arch",
  "core_local",
  "irq-interfaces",
+ "kernel-sync",
  "kernel-types",
  "platform",
  "proptest",
- "spin",
  "test-host",
 ]
 
@@ -838,6 +838,7 @@ version = "0.1.0"
 dependencies = [
  "irq-interfaces",
  "kernel-acpi",
+ "kernel-sync",
  "kernel-types",
  "ktest",
  "platform-interfaces",

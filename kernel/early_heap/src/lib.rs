@@ -20,21 +20,21 @@ pub mod linked_list {
         ptr::{NonNull, null_mut},
     };
 
+    use kernel_sync::{SpinMutex, SpinMutexGuard};
     use linked_list_allocator::Heap;
-    use spin::{Mutex, MutexGuard};
 
     pub const fn get_alloc() -> SafeHeap {
         SafeHeap::new()
     }
 
     pub struct SafeHeap {
-        inner: Mutex<Heap>,
+        inner: SpinMutex<Heap>,
     }
 
     impl SafeHeap {
         pub const fn new() -> Self {
             Self {
-                inner: Mutex::new(Heap::empty()),
+                inner: SpinMutex::new(Heap::empty()),
             }
         }
 
@@ -48,7 +48,7 @@ pub mod linked_list {
             }
         }
 
-        pub fn lock(&self) -> MutexGuard<'_, Heap> {
+        pub fn lock(&self) -> SpinMutexGuard<'_, Heap> {
             self.inner.lock()
         }
     }
