@@ -17,11 +17,13 @@ qemu-platform = []
 [dependencies]
 kernel-types = { path = "../kernel-types" }
 platform-interfaces = { path = "../platform-interfaces" }
+arch-interfaces = { path = "../arch-interfaces" }
 arch-x86_64-primitives = { path = "../arch-x86_64-primitives" }
 irq-interfaces = { path = "../irq-interfaces" }
 kernel-acpi = { path = "../acpi" }
 x2apic = { workspace = true }
 x86_64 = { workspace = true }
+lazy-mutex = { path = "../../crates/lazy-mutex", default-features = false, features = ["pool"] }
 kernel-sync = { path = "../kernel-sync" }
 spin = { workspace = true }
 uart_16550 = "0.3.2"

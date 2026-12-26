@@ -9,4 +9,7 @@ pub enum SerialWriteError {
 pub trait SerialWriterCapability {
     fn write_str(msg: &str) -> Result<(), SerialWriteError>;
     fn write_fmt(args: Arguments<'_>) -> Result<(), SerialWriteError>;
+    /// Writes out deferred messages without blocking. `false` if some are left because another
+    /// context is writing.
+    fn try_flush() -> bool;
 }

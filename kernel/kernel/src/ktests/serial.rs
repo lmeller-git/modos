@@ -25,16 +25,13 @@ impl fmt::Display for InterruptOnFormat {
     }
 }
 
-// Currently early_println deadlocks.
-// TOOD: fix
+// the panicking print holds the port, so the result is never reported.
 #[kernel_test(should_panic, ignore, timeout_ms = 5000)]
 fn panic_while_printing() {
     early_println!("{PanicOnFormat}");
 }
 
-// Currently early_println deadlocks.
-// TODO: fix
-#[kernel_test(ignore, timeout_ms = 5000)]
+#[kernel_test(timeout_ms = 5000)]
 fn interrupt_while_printing() {
     early_println!("{InterruptOnFormat}");
 }

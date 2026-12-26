@@ -6,12 +6,19 @@ extern crate alloc;
 use alloc::string::String;
 use core::{panic::PanicInfo, str::FromStr};
 
-use arch::interface::{cpu::SmpCapability, init::InitCapability};
+use arch::interface::{
+    cpu::SmpCapability,
+    init::InitCapability,
+    interrupt::InterruptHandlerCapability,
+};
 use early_log::early_println;
 use kernel_types::cpu::CpuId;
 use platform::{
     TargetPlatform,
-    interface::power::{ExitCode, ShutdownCapability},
+    interface::{
+        power::{ExitCode, ShutdownCapability},
+        serial::SerialWriterCapability,
+    },
 };
 
 #[cfg(target_arch = "x86_64")]
@@ -95,10 +102,23 @@ fn core_main() -> ! {
 
 #[panic_handler]
 fn kernel_panic(info: &PanicInfo<'_>) -> ! {
+    <arch::TargetArch as InterruptHandlerCapability>::disable();
     early_println!("Panic: {:?}", info);
     #[cfg(kernel_test)]
     kernel_tests::on_panic();
+    try_flush_serial();
     exit(ExitCode::Failure)
+}
+
+/// Gives another CPU some time to finish printing. Gives up if it does not.
+fn try_flush_serial() {
+    const ATTEMPTS: usize = 1_000_000;
+    for _ in 0..ATTEMPTS {
+        if TargetPlatform::try_flush() {
+            break;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 fn exit(code: ExitCode) -> ! {
