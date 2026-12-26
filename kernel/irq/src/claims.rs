@@ -5,12 +5,12 @@
 
 use alloc::collections::BTreeSet;
 
-use arch::{TargetArch, interface::interrupt::InterruptHandlerCapability};
-use kernel_sync::SpinMutex;
+use arch::TargetArch;
+use kernel_sync::{IrqMutex, RawSpinMutex};
 
 use crate::IrqError;
 
-static CLAIMED: SpinMutex<BTreeSet<u32>> = SpinMutex::new(BTreeSet::new());
+static CLAIMED: IrqMutex<RawSpinMutex, TargetArch, BTreeSet<u32>> = IrqMutex::new(BTreeSet::new());
 
 /// Exclusive claim on a hardware line. Released on drop.
 #[derive(Debug)]
@@ -19,8 +19,7 @@ pub(crate) struct Claim(u32);
 impl Claim {
     /// Claims `hwirq`.
     pub(crate) fn new(hwirq: u32) -> Result<Self, IrqError> {
-        let inserted = TargetArch::without_interrupts(|| CLAIMED.lock().insert(hwirq));
-        if inserted {
+        if CLAIMED.lock().insert(hwirq) {
             Ok(Self(hwirq))
         } else {
             Err(IrqError::AlreadyClaimed)
@@ -30,8 +29,6 @@ impl Claim {
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        TargetArch::without_interrupts(|| {
-            CLAIMED.lock().remove(&self.0);
-        });
+        CLAIMED.lock().remove(&self.0);
     }
 }

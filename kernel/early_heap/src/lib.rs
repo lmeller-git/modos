@@ -20,21 +20,23 @@ pub mod linked_list {
         ptr::{NonNull, null_mut},
     };
 
-    use kernel_sync::{SpinMutex, SpinMutexGuard};
+    use arch::{TargetArch, interface::interrupt::InterruptHandlerCapability};
+    use kernel_sync::{IrqMutex, IrqMutexGuard, RawSpinMutex};
     use linked_list_allocator::Heap;
 
     pub const fn get_alloc() -> SafeHeap {
         SafeHeap::new()
     }
 
-    pub struct SafeHeap {
-        inner: SpinMutex<Heap>,
+    /// Heap usable in interrupt context: `I` masks interrupts while it is locked.
+    pub struct SafeHeap<I = TargetArch> {
+        inner: IrqMutex<RawSpinMutex, I, Heap>,
     }
 
-    impl SafeHeap {
+    impl<I: InterruptHandlerCapability> SafeHeap<I> {
         pub const fn new() -> Self {
             Self {
-                inner: SpinMutex::new(Heap::empty()),
+                inner: IrqMutex::new(Heap::empty()),
             }
         }
 
@@ -48,12 +50,12 @@ pub mod linked_list {
             }
         }
 
-        pub fn lock(&self) -> SpinMutexGuard<'_, Heap> {
+        pub fn lock(&self) -> IrqMutexGuard<'_, RawSpinMutex, I, Heap> {
             self.inner.lock()
         }
     }
 
-    impl Default for SafeHeap {
+    impl<I: InterruptHandlerCapability> Default for SafeHeap<I> {
         fn default() -> Self {
             Self::new()
         }
@@ -61,7 +63,7 @@ pub mod linked_list {
 
     // SAFETY: the locked `Heap` hands out disjoint blocks that fit their layout, and reports
     // exhaustion as null instead of unwinding.
-    unsafe impl GlobalAlloc for SafeHeap {
+    unsafe impl<I: InterruptHandlerCapability> GlobalAlloc for SafeHeap<I> {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             match self.lock().allocate_first_fit(layout) {
                 Ok(ptr) => ptr.as_ptr(),
@@ -84,7 +86,7 @@ pub mod linked_list {
         };
 
         use proptest::prelude::*;
-        use test_host::config;
+        use test_host::{FakeIrq, config};
 
         use super::*;
 
@@ -99,7 +101,7 @@ pub mod linked_list {
 
         /// A [`SafeHeap`] over host memory, freed on drop (also when an assertion fails).
         struct TestHeap {
-            heap: SafeHeap,
+            heap: SafeHeap<FakeIrq>,
             base: *mut u8,
         }
 

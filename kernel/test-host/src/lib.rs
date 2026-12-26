@@ -5,6 +5,9 @@
 
 extern crate std;
 
+use core::cell::Cell;
+
+use arch_interfaces::interrupt::InterruptHandlerCapability;
 use proptest::{prelude::*, test_runner::Config};
 
 #[cfg(any(miri, loom, shuttle))]
@@ -37,4 +40,30 @@ pub fn edge_addr(align: usize) -> impl Strategy<Value = usize> {
         };
         (raw & !(align - 1)) | off
     })
+}
+
+std::thread_local!(static IRQ_ENABLED: Cell<bool> = const { Cell::new(true) });
+
+/// Simulated interrupt flag, initially enabled; every thread is a CPU.
+pub struct FakeIrq;
+
+impl InterruptHandlerCapability for FakeIrq {
+    fn enable() {
+        IRQ_ENABLED.set(true);
+    }
+
+    fn disable() {
+        IRQ_ENABLED.set(false);
+    }
+
+    fn is_enabled() -> bool {
+        IRQ_ENABLED.get()
+    }
+
+    fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+        let was_enabled = IRQ_ENABLED.replace(false);
+        let ret = f();
+        IRQ_ENABLED.set(was_enabled);
+        ret
+    }
 }

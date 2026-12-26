@@ -578,6 +578,7 @@ dependencies = [
  "arch-interfaces",
  "lock_api 0.5.0",
  "spin",
+ "test-host",
 ]
 
 [[package]]
@@ -836,6 +837,7 @@ dependencies = [
 name = "platform-pc-x86_64"
 version = "0.1.0"
 dependencies = [
+ "arch-x86_64-primitives",
  "irq-interfaces",
  "kernel-acpi",
  "kernel-sync",
@@ -1285,6 +1287,7 @@ dependencies = [
 name = "test-host"
 version = "0.1.0"
 dependencies = [
+ "arch-interfaces",
  "proptest",
 ]
 

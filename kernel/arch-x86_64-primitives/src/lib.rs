@@ -6,10 +6,11 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use arch_interfaces::cpu::CpuDataCapability;
+use arch_interfaces::{cpu::CpuDataCapability, interrupt::InterruptHandlerCapability};
 use boot::mp::BootCpu;
 use kernel_types::cpu::CpuId;
 use x86_64::{
+    instructions::interrupts,
     registers::model_specific::GsBase,
     structures::{
         gdt::{GlobalDescriptorTable, SegmentSelector},
@@ -73,5 +74,23 @@ impl CpuDataCapability for Primitive {
     fn public_data_base_of(cpu: CpuId) -> Option<*const ()> {
         let base = my_cpu().cls_table.get(cpu.value())?.load(Ordering::Acquire);
         (!base.is_null()).then_some(base.cast_const().cast())
+    }
+}
+
+impl InterruptHandlerCapability for Primitive {
+    fn enable() {
+        interrupts::enable();
+    }
+
+    fn disable() {
+        interrupts::disable();
+    }
+
+    fn is_enabled() -> bool {
+        interrupts::are_enabled()
+    }
+
+    fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+        interrupts::without_interrupts(f)
     }
 }

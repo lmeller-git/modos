@@ -1,9 +1,9 @@
 use alloc::{sync::Arc, vec::Vec};
-use core::cell::Cell;
 use std::thread;
 
 use arch_interfaces::interrupt::InterruptHandlerCapability;
 use lock_api::{Mutex, RawMutex};
+use test_host::FakeIrq;
 
 use crate::{IrqSafeRawMutex, RawSpinMutex};
 
@@ -33,29 +33,6 @@ pub(super) fn exclusion<R: RawMutex + Send + Sync + 'static>() {
         t.join().unwrap();
     }
     assert_eq!(*lock.lock(), THREADS * ITEMS);
-}
-
-std::thread_local!(static ENABLED: Cell<bool> = const { Cell::new(true) });
-
-/// Simulated interrupt flag; every thread is a CPU.
-pub(super) struct FakeIrq;
-
-impl InterruptHandlerCapability for FakeIrq {
-    fn enable() {
-        ENABLED.set(true);
-    }
-
-    fn disable() {
-        ENABLED.set(false);
-    }
-
-    fn is_enabled() -> bool {
-        ENABLED.get()
-    }
-
-    fn without_interrupts<R>(_: impl FnOnce() -> R) -> R {
-        unimplemented!()
-    }
 }
 
 /// Spinlock that must only be operated with interrupts off.

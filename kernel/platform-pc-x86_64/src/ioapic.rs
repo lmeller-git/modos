@@ -3,6 +3,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroUsize;
 
+use arch_x86_64_primitives::Primitive;
 use irq_interfaces::{
     IrqError,
     IrqSpec,
@@ -12,7 +13,7 @@ use irq_interfaces::{
     x86::{IoApicInfo, IsaIrq, IsaOverride},
 };
 use kernel_acpi::{InterruptConfig, MapMmioFn};
-use kernel_sync::SpinMutex;
+use kernel_sync::{IrqMutex, RawSpinMutex};
 use kernel_types::cpu::CpuId;
 use spin::Once;
 use x2apic::ioapic::{IoApic, IrqFlags, IrqMode, RedirectionTableEntry};
@@ -54,7 +55,8 @@ struct ManagedIoApic {
 unsafe impl Send for ManagedIoApic {}
 
 pub(crate) struct IoApicManager {
-    ioapics: SpinMutex<Vec<ManagedIoApic>>,
+    /// Taken by the mask path in interrupt context.
+    ioapics: IrqMutex<RawSpinMutex, Primitive, Vec<ManagedIoApic>>,
     overrides: Vec<IsaOverride>,
     /// GSIs firmware reserved for NMI delivery. Line uniqueness among drivers is the `irq` core's
     /// job, but only the platform knows these.
@@ -169,7 +171,7 @@ impl IoApicManager {
             .collect();
 
         Self {
-            ioapics: SpinMutex::new(ioapics),
+            ioapics: IrqMutex::new(ioapics),
             overrides: config.overrides.clone(),
             reserved: config.nmi_sources.iter().map(|n| n.line.hwirq).collect(),
             dests: xapic_dests(cpus),
@@ -229,11 +231,8 @@ impl IoApicManager {
     }
 
     /// Runs `f` on pin `pin` of I/O APIC `index`, with interrupts disabled.
-    ///
-    /// The mask path runs from interrupt context, so the list lock must never be held while a
-    /// core can take an interrupt.
     fn with_pin<R>(&self, index: usize, pin: u8, f: impl FnOnce(&mut IoApic, u8) -> R) -> R {
-        interrupts::without_interrupts(|| f(&mut self.ioapics.lock()[index].ioapic, pin))
+        f(&mut self.ioapics.lock()[index].ioapic, pin)
     }
 
     /// Programs the entry covering `line` and returns its I/O APIC index and pin.
@@ -247,23 +246,20 @@ impl IoApicManager {
     ) -> Result<(usize, u8), IrqError> {
         let entry = build_entry(line, mode, vector, dest.0);
 
-        // Interrupts off for the same reason as in `with_pin`.
-        interrupts::without_interrupts(|| {
-            let mut list = self.ioapics.lock();
-            let (index, pin) = resolve_gsi(
-                list.iter().map(|io| (io.info.gsi_base, io.max_entry)),
-                line.hwirq,
-            )?;
-            let ioapic = &mut list[index].ioapic;
-            // SAFETY: `resolve_gsi` only returns pins of this I/O APIC, which the lock makes ours.
-            unsafe {
-                ioapic.set_table_entry(pin, entry);
-                if !masked {
-                    ioapic.enable_irq(pin);
-                }
+        let mut list = self.ioapics.lock();
+        let (index, pin) = resolve_gsi(
+            list.iter().map(|io| (io.info.gsi_base, io.max_entry)),
+            line.hwirq,
+        )?;
+        let ioapic = &mut list[index].ioapic;
+        // SAFETY: `resolve_gsi` only returns pins of this I/O APIC, which the lock makes ours.
+        unsafe {
+            ioapic.set_table_entry(pin, entry);
+            if !masked {
+                ioapic.enable_irq(pin);
             }
-            Ok((index, pin))
-        })
+        }
+        Ok((index, pin))
     }
 }
 
@@ -339,7 +335,7 @@ mod tests {
         cpus: &[(usize, u32)],
     ) -> IoApicManager {
         IoApicManager {
-            ioapics: SpinMutex::new(Vec::new()),
+            ioapics: IrqMutex::new(Vec::new()),
             overrides,
             reserved,
             dests: xapic_dests(

@@ -10,14 +10,10 @@ use arch_interfaces::{
 };
 use core_local::CLSLazyPtr;
 use early_log::early_println;
-use kernel_sync::SpinMutex;
 use kernel_types::cpu::CpuId;
-use x86_64::{
-    instructions::interrupts,
-    structures::idt::{InterruptStackFrame, PageFaultErrorCode},
-};
+use x86_64::structures::idt::{InterruptStackFrame, PageFaultErrorCode};
 
-use crate::{X86_64, apic::lapic::end_interrupt};
+use crate::{IrqSpinMutex, X86_64, apic::lapic::end_interrupt};
 
 // TODO: this should also be core_local such that different entries can be installed per core, which might be cool in some usecases.
 // currently blocked by the init sequence.
@@ -28,7 +24,7 @@ static ENTRY: CLSLazyPtr<fn(IrqTarget)> = CLSLazyPtr::new();
 // TODO: use an atomic map
 /// Vectors handed out by [`IrqDeliveryCapability::alloc_target`].
 #[core_local::core_local(remote)]
-static VECTORS: CLSLazyPtr<SpinMutex<VectorMap>> = CLSLazyPtr::new();
+static VECTORS: CLSLazyPtr<IrqSpinMutex<VectorMap>> = CLSLazyPtr::new();
 
 /// [`Affinity::Any`] scheduler.
 static NEXT_CPU: AtomicUsize = AtomicUsize::new(0);
@@ -46,7 +42,7 @@ const fn is_external(vector: usize) -> bool {
 
 /// initializes arch backend irq handlers on this core
 pub(crate) fn init() {
-    VECTORS.get_or_init(|| Box::new(VectorMap::new().into()));
+    VECTORS.get_or_init(|| Box::new(IrqSpinMutex::new(VectorMap::new())));
 }
 
 /// Bitmap of vectors. A set bit is in use or not available to external interrupts.
@@ -112,8 +108,7 @@ impl IrqDeliveryCapability for X86_64 {
             }
         };
         let vector = VECTORS.get_on(cpu).ok_or(IrqError::NotInitialized)?;
-        let vector =
-            interrupts::without_interrupts(|| vector.lock().alloc()).ok_or(IrqError::NoFreeIrq)?;
+        let vector = vector.lock().alloc().ok_or(IrqError::NoFreeIrq)?;
         Ok(IrqTarget {
             cpu,
             vector: u32::from(vector),
@@ -121,13 +116,9 @@ impl IrqDeliveryCapability for X86_64 {
     }
 
     fn free_target(target: IrqTarget) {
-        interrupts::without_interrupts(|| {
-            if let (Ok(vector), Some(map)) =
-                (u8::try_from(target.vector), VECTORS.get_on(target.cpu))
-            {
-                map.lock().free(vector);
-            }
-        });
+        if let (Ok(vector), Some(map)) = (u8::try_from(target.vector), VECTORS.get_on(target.cpu)) {
+            map.lock().free(vector);
+        }
     }
 }
 

@@ -3,7 +3,6 @@ use core::ptr::NonNull;
 use arch_interfaces::mm::FrameDeallocationError;
 use boot::memmap::{MemoryMap, RegionKind};
 use conquer_once::spin::OnceCell;
-use kernel_sync::SpinMutex;
 use kernel_types::{
     addr::{PhysAddr, VirtAddr},
     frame::{FRAME_4KIB_SIZE, PhysMemoryFrame, PhysMemoryFrameRange},
@@ -11,18 +10,19 @@ use kernel_types::{
 };
 use x86_64::structures::paging::{FrameAllocator, FrameDeallocator, PhysFrame, Size4KiB};
 
-use crate::conv;
+use crate::{IrqSpinMutex, conv};
 
 /// Innermost lock: no other lock is taken while it is held. Mappers allocate through
 /// [`GlobalFrameAlloc`], which locks it per call.
-pub(crate) static FRAME_ALLOC: OnceCell<SpinMutex<LinkedListFrameAllocator>> = OnceCell::uninit();
+pub(crate) static FRAME_ALLOC: OnceCell<IrqSpinMutex<LinkedListFrameAllocator>> =
+    OnceCell::uninit();
 
 pub(crate) fn init_frame_alloc(memmap: &MemoryMap<'_>, hhdm: Hhdm) {
-    FRAME_ALLOC.init_once(|| SpinMutex::new(LinkedListFrameAllocator::new(memmap, hhdm)));
+    FRAME_ALLOC.init_once(|| IrqSpinMutex::new(LinkedListFrameAllocator::new(memmap, hhdm)));
 }
 
 pub(crate) fn get_frame_alloc<'a>()
--> &'a SpinMutex<impl FrameAllocator<Size4KiB> + FrameDeallocator<Size4KiB>> {
+-> &'a IrqSpinMutex<impl FrameAllocator<Size4KiB> + FrameDeallocator<Size4KiB>> {
     FRAME_ALLOC.get().expect("frame allocator not initialised")
 }
 
