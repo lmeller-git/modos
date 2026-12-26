@@ -30,7 +30,7 @@ categories = []
 x86_64 = "0.15.5"
 conquer-once = { version = "0.4.0", default-features = false }
 bitflags = { version = "2.9.2", default-features = false }
-spin = "0.10.0"
+spin = { version = "0.10.0" }
 derive_more = { version = "2.1.1", default-features = false, features = ["full"] }
 thiserror = { version = "2.0.21", default-features = false }
 x2apic = "0.5.1"

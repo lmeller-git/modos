@@ -1,0 +1,20 @@
+[package]
+name = "kernel-sync"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arch-interfaces = { path = "../arch-interfaces" }
+spin = { workspace = true }
+lock_api = "0.5.0"
+
