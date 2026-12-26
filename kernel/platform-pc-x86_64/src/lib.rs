@@ -7,17 +7,17 @@ extern crate std;
 mod interrupt;
 mod ioapic;
 mod pic;
+mod serial;
 
-use core::fmt::Write;
-
+use arch_x86_64_primitives::Primitive;
 pub use ioapic::IoApicLine;
 pub use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
-use kernel_sync::SpinMutex;
 use platform_interfaces::{
     debug::DebugOutCapability,
     power::{ExitCode, ShutdownCapability},
     serial::{SerialWriteError, SerialWriterCapability},
 };
+use serial::Console;
 use spin::Lazy;
 use uart_16550::SerialPort;
 
@@ -77,23 +77,23 @@ impl DebugOutCapability for PcX86_64 {
 
 impl SerialWriterCapability for PcX86_64 {
     fn write_str(msg: &str) -> Result<(), SerialWriteError> {
-        SERIAL
-            .lock()
-            .write_str(msg)
-            .map_err(|_| SerialWriteError::Unknown { msg: "unknown" })
+        Self::write_fmt(format_args!("{msg}"))
     }
 
     fn write_fmt(args: core::fmt::Arguments<'_>) -> Result<(), SerialWriteError> {
         SERIAL
-            .lock()
-            .write_fmt(args)
+            .print(args)
             .map_err(|_| SerialWriteError::Unknown { msg: "unknown" })
+    }
+
+    fn try_flush() -> bool {
+        SERIAL.try_flush()
     }
 }
 
-static SERIAL: Lazy<SpinMutex<SerialPort>> = Lazy::new(|| {
+static SERIAL: Lazy<Console<SerialPort, Primitive>> = Lazy::new(|| {
     // SAFETY: 0x3F8 is COM1 on a PC, and only `SERIAL` drives it.
     let mut port = unsafe { SerialPort::new(0x3F8) };
     port.init();
-    port.into()
+    Console::new(port)
 });

@@ -21,6 +21,7 @@ use limine::{
         MpRequest,
         PagingModeRequest,
         RsdpRequest,
+        StackSizeRequest,
         TscFrequencyRequest,
     },
 };
@@ -42,6 +43,12 @@ use crate::{
 // The .requests section allows limine to find the requests faster and more safely.
 #[unsafe(link_section = ".requests")]
 static BASE_REVISION: BaseRevision = BaseRevision::with_revision(REVISION);
+
+const BOOT_STACK_SIZE: u64 = 256 * 1024;
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static STACK_SIZE_REQUEST: StackSizeRequest = StackSizeRequest::new(BOOT_STACK_SIZE);
 
 /// Requested base revision; `build_early_bootinfo` refuses any other.
 const REVISION: u64 = BaseRevision::MAX_SUPPORTED;

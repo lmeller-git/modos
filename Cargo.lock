@@ -837,12 +837,14 @@ dependencies = [
 name = "platform-pc-x86_64"
 version = "0.1.0"
 dependencies = [
+ "arch-interfaces",
  "arch-x86_64-primitives",
  "irq-interfaces",
  "kernel-acpi",
  "kernel-sync",
  "kernel-types",
  "ktest",
+ "lazy-mutex",
  "platform-interfaces",
  "proptest",
  "spin",
