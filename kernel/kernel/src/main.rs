@@ -46,7 +46,7 @@ use test_run::core_main;
 unsafe extern "C" fn _start() -> ! {
     early_log::set_sink(platform::_serial_print);
 
-    let boot_info = boot::build_bootinfo();
+    let boot_info = boot::build_bootinfo().expect("invalid boot info");
     early_println!("Hello there!");
 
     let init_once = arch::TargetArch::initialize().expect("arch initialised twice");
@@ -58,7 +58,7 @@ unsafe extern "C" fn _start() -> ! {
     let string = String::from_str("Hello world");
     early_println!("We allocated this on the heap: {:?}", string);
 
-    let late_info = boot_info.into_late();
+    let late_info = boot_info.into_late().expect("invalid late boot info");
 
     arch::TargetArch::late_init(&init_once, &late_info).expect("late init failed");
     early_println!("Completed late init");

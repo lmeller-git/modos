@@ -28,6 +28,7 @@ use limine::{
 use spin::Once;
 
 use crate::{
+    BootInfoError,
     BootLoaderInfo,
     EarlyBootInfo,
     LateBootInfo,
@@ -103,8 +104,13 @@ static _START_MARKER: RequestsStartMarker = RequestsStartMarker::new();
 #[unsafe(link_section = ".requests_end_marker")]
 static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 
-pub(crate) fn build_early_bootinfo<'a>() -> EarlyBootInfo<'a> {
-    assert!(BASE_REVISION.is_supported());
+pub(crate) fn build_early_bootinfo<'a>() -> Result<EarlyBootInfo<'a>, BootInfoError> {
+    if !BASE_REVISION.is_supported() {
+        return Err(BootInfoError::UnsupportedRevision {
+            requested: REVISION,
+            actual: BASE_REVISION.actual_revision(),
+        });
+    }
 
     let boot_info = BOOT_INFO.response().map(|response| BootLoaderInfo {
         name: response.name(),
@@ -137,14 +143,14 @@ pub(crate) fn build_early_bootinfo<'a>() -> EarlyBootInfo<'a> {
         .response()
         .and_then(|response| rsdp_phys(response.address.addr(), hhdm));
 
-    EarlyBootInfo {
+    Ok(EarlyBootInfo {
         hhdm,
         bootloader_info: boot_info,
         rsdp,
         memmap,
         tsc_hz,
         cmdline,
-    }
+    })
 }
 
 /// The RSDP response is physical under base revision 3 and an HHDM address otherwise.
@@ -158,22 +164,26 @@ fn rsdp_phys(addr: usize, hhdm: Option<Hhdm>) -> Option<PhysAddr> {
     }
 }
 
-pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInfo {
-    let mp_info = MP_REQUEST.response().map(|response| {
-        let (cpus, handles) = CpuTable::from_raw(
-            response
-                .cpus()
-                .iter()
-                .map(|&info| (u64::from(info.processor_id), info.lapic_id, info)),
-            response.bsp_lapic_id,
-        )
-        .unwrap_or_else(|err| panic!("invalid cpu list from the bootloader: {err}"));
-        MpBootInfo {
-            flags: response.flags,
-            cpus,
-            starter: Starter(handles),
-        }
-    });
+pub(crate) fn build_late_bootinfo(
+    early_boot: &EarlyBootInfo<'_>,
+) -> Result<LateBootInfo, BootInfoError> {
+    let mp_info = MP_REQUEST
+        .response()
+        .map(|response| {
+            let (cpus, handles) = CpuTable::from_raw(
+                response
+                    .cpus()
+                    .iter()
+                    .map(|&info| (u64::from(info.processor_id), info.lapic_id, info)),
+                response.bsp_lapic_id,
+            )?;
+            Ok::<_, BootInfoError>(MpBootInfo {
+                flags: response.flags,
+                cpus,
+                starter: Starter(handles),
+            })
+        })
+        .transpose()?;
 
     let bootloader_info = early_boot
         .bootloader_info
@@ -183,7 +193,7 @@ pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInf
             version: Box::leak(Box::from(info.version)),
         });
 
-    LateBootInfo {
+    Ok(LateBootInfo {
         hhdm: early_boot.hhdm,
         bootloader_info,
         rsdp: early_boot.rsdp,
@@ -191,7 +201,7 @@ pub(crate) fn build_late_bootinfo(early_boot: &EarlyBootInfo<'_>) -> LateBootInf
         mp_info,
         tsc_hz: early_boot.tsc_hz,
         cmdline: early_boot.cmdline.map(Cmdline::leak),
-    }
+    })
 }
 
 /// The entry of every started cpu. A started cpu runs on the bootloaders page tables, which may
