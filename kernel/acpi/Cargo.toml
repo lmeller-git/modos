@@ -19,6 +19,7 @@ categories.workspace = true
 kernel-types = { path = "../kernel-types" }
 acpi = { version = "6.1.0", default-features = false, features = ["alloc", "aml"] }
 irq-interfaces = { path = "../irq-interfaces" }
+thiserror = { workspace = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 x86_64 = { workspace = true }

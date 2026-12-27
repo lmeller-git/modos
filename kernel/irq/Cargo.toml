@@ -17,6 +17,7 @@ arch = { path = "../arch" }
 core_local = { path = "../core_local" }
 platform = { path = "../platform" }
 kernel-sync = { path = "../kernel-sync" }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

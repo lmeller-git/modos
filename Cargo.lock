@@ -193,6 +193,7 @@ dependencies = [
  "proptest",
  "spin",
  "test-host",
+ "thiserror",
 ]
 
 [[package]]
@@ -519,6 +520,7 @@ dependencies = [
  "platform",
  "proptest",
  "test-host",
+ "thiserror",
 ]
 
 [[package]]
@@ -569,6 +571,7 @@ dependencies = [
  "kernel-types",
  "proptest",
  "test-host",
+ "thiserror",
  "x86_64",
 ]
 
@@ -831,7 +834,6 @@ name = "platform-interfaces"
 version = "0.1.0"
 dependencies = [
  "irq-interfaces",
- "thiserror",
 ]
 
 [[package]]
@@ -850,6 +852,7 @@ dependencies = [
  "proptest",
  "spin",
  "test-host",
+ "thiserror",
  "uart_16550",
  "x2apic",
  "x86_64",

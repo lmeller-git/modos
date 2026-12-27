@@ -1,7 +1,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::ptr::NonNull;
 
-use derive_more::{Deref, Display, Error};
+use derive_more::Deref;
 use kernel_types::cpu::CpuId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -15,12 +15,12 @@ pub struct BootCpu {
 pub type CpuEntry = fn(NonNull<()>) -> !;
 
 /// Why raw bootloader data does not describe a [`CpuTable`].
-#[derive(Clone, Copy, Debug, Display, Error, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CpuTableError {
-    #[display("two cpus share hardware id {_0}")]
-    DuplicateHwId(#[error(not(source))] u32),
-    #[display("the BSP (hardware id {_0}) is not in the cpu list")]
-    MissingBsp(#[error(not(source))] u32),
+    #[error("two cpus share hardware id {0}")]
+    DuplicateHwId(u32),
+    #[error("the BSP (hardware id {0}) is not in the cpu list")]
+    MissingBsp(u32),
 }
 
 /// All cpus of the system, indexed by logical id, with unique hardware ids. The BSP is cpu 0.

@@ -78,6 +78,7 @@ pub(crate) mod page;
 mod stack;
 
 pub use frame::{FrameAllocError, FrameDeallocError};
+pub use irq::IrqTargetError;
 pub use page::{MapError, UnmapError};
 
 /// Capability provider for x86_64 targets

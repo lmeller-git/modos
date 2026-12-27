@@ -5,7 +5,6 @@ use core::num::NonZeroUsize;
 
 use arch_x86_64_primitives::Primitive;
 use irq_interfaces::{
-    IrqError,
     IrqSpec,
     IrqTarget,
     Polarity,
@@ -24,6 +23,23 @@ const IOAPIC_MMIO_LEN: NonZeroUsize = NonZeroUsize::new(0x1000).unwrap();
 /// harmless vector until a driver claims the GSI.
 const PARKING_VECTOR: u8 = 0xFF;
 
+/// Why the I/O APICs cannot serve a request.
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum IoApicError {
+    #[error("the I/O APICs are not initialised")]
+    NotInitialized,
+    #[error("no I/O APIC covers GSI {0}")]
+    NoController(u32),
+    #[error("firmware reserved GSI {0} for NMI delivery")]
+    Reserved(u32),
+    #[error("vector {0:#x} does not fit a redirection entry")]
+    InvalidVector(u32),
+    #[error("{0:?} is unknown or not addressable by an I/O APIC")]
+    UnreachableCpu(CpuId),
+    #[error("APIC id {0:#x} is not addressable by an I/O APIC")]
+    UnreachableApic(u32),
+}
+
 static IOAPIC: Once<IoApicManager> = Once::new();
 
 /// Discover and park every I/O APIC, then publish the manager.
@@ -39,7 +55,7 @@ pub(crate) fn init(
         let mgr = unsafe { IoApicManager::new(config, cpus, map_mmio) };
         for nmi in &config.nmi_sources {
             if let Err(err) = mgr.route_nmi(nmi.line, bsp_id) {
-                panic!("failed to route NMI source GSI {}: {err:?}", nmi.line.hwirq);
+                panic!("failed to route NMI source GSI {}: {err}", nmi.line.hwirq);
             }
         }
         IOAPIC.call_once(|| mgr);
@@ -102,14 +118,17 @@ fn parked() -> RedirectionTableEntry {
 }
 
 /// Finds the I/O APIC covering `gsi` among `(gsi_base, max_entry)` ranges: its index and the pin.
-fn resolve_gsi(ranges: impl Iterator<Item = (u32, u8)>, gsi: u32) -> Result<(usize, u8), IrqError> {
+fn resolve_gsi(
+    ranges: impl Iterator<Item = (u32, u8)>,
+    gsi: u32,
+) -> Result<(usize, u8), IoApicError> {
     ranges
         .enumerate()
         .find_map(|(index, (base, max_entry))| {
             let pin = u8::try_from(gsi.checked_sub(base)?).ok()?;
             (pin <= max_entry).then_some((index, pin))
         })
-        .ok_or(IrqError::NoController)
+        .ok_or(IoApicError::NoController(gsi))
 }
 
 /// The masked redirection entry delivering `line` to `dest`; NMI deliveries have no `vector`.
@@ -138,8 +157,8 @@ fn build_entry(
 }
 
 impl IoApicManager {
-    pub(crate) fn global() -> Result<&'static Self, IrqError> {
-        IOAPIC.get().ok_or(IrqError::NotInitialized)
+    pub(crate) fn global() -> Result<&'static Self, IoApicError> {
+        IOAPIC.get().ok_or(IoApicError::NotInitialized)
     }
 
     /// # Safety
@@ -199,7 +218,7 @@ impl IoApicManager {
         &'static self,
         spec: IrqSpec,
         target: IrqTarget,
-    ) -> Result<IoApicLine, IrqError> {
+    ) -> Result<IoApicLine, IoApicError> {
         let (vector, dest) = self.parse_request(spec, target)?;
         let (ioapic, pin) = self.program_gsi(spec, IrqMode::Fixed, Some(vector), dest, true)?;
         Ok(IoApicLine {
@@ -210,22 +229,28 @@ impl IoApicManager {
     }
 
     /// The vector and destination to program for a driver's request.
-    fn parse_request(&self, spec: IrqSpec, target: IrqTarget) -> Result<(u8, XApicDest), IrqError> {
+    fn parse_request(
+        &self,
+        spec: IrqSpec,
+        target: IrqTarget,
+    ) -> Result<(u8, XApicDest), IoApicError> {
         if self.reserved.contains(&spec.hwirq) {
-            return Err(IrqError::AlreadyClaimed);
+            return Err(IoApicError::Reserved(spec.hwirq));
         }
-        let vector = u8::try_from(target.vector).map_err(|_| IrqError::InvalidTarget)?;
+        let vector =
+            u8::try_from(target.vector).map_err(|_| IoApicError::InvalidVector(target.vector))?;
         let dest = self
             .dests
             .get(target.cpu.value())
             .copied()
             .flatten()
-            .ok_or(IrqError::InvalidTarget)?;
+            .ok_or(IoApicError::UnreachableCpu(target.cpu))?;
         Ok((vector, dest))
     }
 
-    fn route_nmi(&self, line: IrqSpec, dest_apic_id: u32) -> Result<(), IrqError> {
-        let dest = XApicDest::new(dest_apic_id).ok_or(IrqError::InvalidTarget)?;
+    fn route_nmi(&self, line: IrqSpec, dest_apic_id: u32) -> Result<(), IoApicError> {
+        let dest =
+            XApicDest::new(dest_apic_id).ok_or(IoApicError::UnreachableApic(dest_apic_id))?;
         self.program_gsi(line, IrqMode::NonMaskable, None, dest, false)
             .map(drop)
     }
@@ -243,7 +268,7 @@ impl IoApicManager {
         vector: Option<u8>,
         dest: XApicDest,
         masked: bool,
-    ) -> Result<(usize, u8), IrqError> {
+    ) -> Result<(usize, u8), IoApicError> {
         let entry = build_entry(line, mode, vector, dest.0);
 
         let mut list = self.ioapics.lock();
@@ -373,7 +398,7 @@ mod tests {
                         prop_assert_eq!(u32::from(pin), gsi - ranges[index].0);
                     }
                     Err(error) => {
-                        prop_assert_eq!(error, IrqError::NoController);
+                        prop_assert_eq!(error, IoApicError::NoController(gsi));
                         prop_assert!(!ranges.iter().any(covers));
                     }
                 }
@@ -427,16 +452,32 @@ mod tests {
 
             let cases = [
                 // Reserved by firmware for NMI delivery.
-                (line(9), target(0, 0x30), IrqError::AlreadyClaimed),
+                (line(9), target(0, 0x30), IoApicError::Reserved(9)),
                 // Does not fit the 8 bit vector field.
-                (line(1), target(0, 0x100), IrqError::InvalidTarget),
-                (line(1), target(0, u32::MAX), IrqError::InvalidTarget),
+                (line(1), target(0, 0x100), IoApicError::InvalidVector(0x100)),
+                (
+                    line(1),
+                    target(0, u32::MAX),
+                    IoApicError::InvalidVector(u32::MAX),
+                ),
                 // Unknown cpu.
-                (line(1), target(9, 0x30), IrqError::InvalidTarget),
+                (
+                    line(1),
+                    target(9, 0x30),
+                    IoApicError::UnreachableCpu(CpuId::new(9)),
+                ),
                 // The destination is 8 bits wide and 0xFF is broadcast: large x2APIC ids are
                 // rejected rather than misrouted.
-                (line(1), target(2, 0x30), IrqError::InvalidTarget),
-                (line(1), target(3, 0x30), IrqError::InvalidTarget),
+                (
+                    line(1),
+                    target(2, 0x30),
+                    IoApicError::UnreachableCpu(CpuId::new(2)),
+                ),
+                (
+                    line(1),
+                    target(3, 0x30),
+                    IoApicError::UnreachableCpu(CpuId::new(3)),
+                ),
             ];
             for (spec, target, error) in cases {
                 assert_eq!(

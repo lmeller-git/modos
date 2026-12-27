@@ -6,7 +6,7 @@
 use irq_interfaces::x86::{IsaIrq, IsaIrqCapability};
 use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
 use kernel_types::{addr::PhysAddr, cpu::CpuId, hhdm::Hhdm};
-use platform_interfaces::interrupt::{InterruptControllerCapability, IrqError, IrqSpec, IrqTarget};
+use platform_interfaces::interrupt::{InterruptControllerCapability, IrqSpec, IrqTarget};
 
 use crate::{PcX86_64, ioapic, pic};
 
@@ -22,7 +22,7 @@ impl PcX86_64 {
         nanos_since_boot: NanosFn,
     ) -> Result<InterruptConfig, InterruptConfigError> {
         // SAFETY: the caller upholds the same contract.
-        unsafe { kernel_acpi::parse(hhdm, rsdp, nanos_since_boot) }.map_err(Into::into)
+        unsafe { kernel_acpi::parse(hhdm, rsdp, nanos_since_boot) }
     }
 
     /// Bring up the platform interrupt controllers.
@@ -44,9 +44,10 @@ impl PcX86_64 {
 }
 
 impl InterruptControllerCapability for PcX86_64 {
+    type Error = ioapic::IoApicError;
     type Line = ioapic::IoApicLine;
 
-    fn route(spec: IrqSpec, target: IrqTarget) -> Result<Self::Line, IrqError> {
+    fn route(spec: IrqSpec, target: IrqTarget) -> Result<Self::Line, Self::Error> {
         ioapic::IoApicManager::global()?.route(spec, target)
     }
 
@@ -64,7 +65,9 @@ impl InterruptControllerCapability for PcX86_64 {
 }
 
 impl IsaIrqCapability for PcX86_64 {
-    fn isa_irq(irq: IsaIrq) -> Result<IrqSpec, IrqError> {
+    type Error = ioapic::IoApicError;
+
+    fn isa_irq(irq: IsaIrq) -> Result<IrqSpec, Self::Error> {
         Ok(ioapic::IoApicManager::global()?.isa_irq_line(irq))
     }
 }

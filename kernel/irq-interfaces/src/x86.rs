@@ -1,10 +1,11 @@
 //! Types shared between the x86 backend crates (firmware discovery, local APIC, I/O APIC).
 
 use alloc::vec::Vec;
+use core::error::Error;
 
 use kernel_types::addr::PhysAddr;
 
-use crate::{IrqError, IrqSpec, Polarity, TriggerMode};
+use crate::{IrqSpec, Polarity, TriggerMode};
 
 /// One I/O APIC as described by firmware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,9 +115,11 @@ impl LapicNmiTable {
 
 /// Platforms that can resolve legacy ISA IRQs (honouring firmware overrides) to a line.
 pub trait IsaIrqCapability {
+    type Error: Error + Send + Sync + 'static;
+
     /// Resolves ISA IRQ `irq`. Defaults to an identity-mapped, edge-triggered, active-high line
     /// when firmware has no override.
-    fn isa_irq(irq: IsaIrq) -> Result<IrqSpec, IrqError>;
+    fn isa_irq(irq: IsaIrq) -> Result<IrqSpec, Self::Error>;
 }
 
 #[cfg(test)]

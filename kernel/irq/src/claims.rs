@@ -22,7 +22,7 @@ impl Claim {
         if CLAIMED.lock().insert(hwirq) {
             Ok(Self(hwirq))
         } else {
-            Err(IrqError::AlreadyClaimed)
+            Err(IrqError::AlreadyClaimed(hwirq))
         }
     }
 }

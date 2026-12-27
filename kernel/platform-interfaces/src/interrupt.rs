@@ -2,9 +2,9 @@
 //!
 //! Interface as needed by the `irq` crate.
 
-use core::fmt::Debug;
+use core::{error::Error, fmt::Debug};
 
-pub use irq_interfaces::{IrqError, IrqSpec, IrqTarget, Polarity, TriggerMode};
+pub use irq_interfaces::{IrqSpec, IrqTarget, Polarity, TriggerMode};
 
 /// Controller-side interrupt routing
 ///
@@ -15,12 +15,13 @@ pub trait InterruptControllerCapability {
     /// A routed line, resolved to whatever the controller needs to reach it.
     type Line: Copy + Debug + Send + Sync + 'static;
 
+    type Error: Error + Send + Sync + 'static;
+
     /// Routes `spec` to `target`, leaving the line masked.
     ///
-    /// Fails with [`IrqError::NoController`] if no controller covers the line,
-    /// [`IrqError::AlreadyClaimed`] if firmware reserved it, and [`IrqError::InvalidTarget`] if
-    /// the target cannot be programmed.
-    fn route(spec: IrqSpec, target: IrqTarget) -> Result<Self::Line, IrqError>;
+    /// Fails if no controller covers the line, firmware reserved it, or the target cannot be
+    /// programmed.
+    fn route(spec: IrqSpec, target: IrqTarget) -> Result<Self::Line, Self::Error>;
 
     /// Masks a routed line. Callable from interrupt context.
     fn mask(line: Self::Line);

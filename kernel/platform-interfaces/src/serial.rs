@@ -1,14 +1,10 @@
-use core::fmt::Arguments;
-
-#[derive(Debug, thiserror::Error, PartialEq, Eq, Clone)]
-pub enum SerialWriteError {
-    #[error("Unknown serial writer error: {}", msg)]
-    Unknown { msg: &'static str },
-}
+use core::{error::Error, fmt::Arguments};
 
 pub trait SerialWriterCapability {
-    fn write_str(msg: &str) -> Result<(), SerialWriteError>;
-    fn write_fmt(args: Arguments<'_>) -> Result<(), SerialWriteError>;
+    type Error: Error + Send + Sync + 'static;
+
+    fn write_str(msg: &str) -> Result<(), Self::Error>;
+    fn write_fmt(args: Arguments<'_>) -> Result<(), Self::Error>;
     /// Writes out deferred messages without blocking. `false` if some are left because another
     /// context is writing.
     fn try_flush() -> bool;

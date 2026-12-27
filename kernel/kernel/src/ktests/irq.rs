@@ -257,28 +257,27 @@ fn request_errors() {
     let free = free_vectors(BSP);
 
     // The keyboard driver holds its line for the kernel's lifetime.
-    assert_eq!(
-        request(keyboard, Affinity::Cpu(BSP)).err(),
-        Some(IrqError::AlreadyClaimed)
+    assert!(
+        matches!(request(keyboard, Affinity::Cpu(BSP)), Err(IrqError::AlreadyClaimed(line)) if line == keyboard.hwirq)
     );
     // Failed requests return their claim and vector: they fail the same way twice.
     for _ in 0..2 {
-        assert_eq!(
-            request(missing, Affinity::Cpu(BSP)).err(),
-            Some(IrqError::NoController)
-        );
-        assert_eq!(
-            request(pit_line(), Affinity::Cpu(CpuId::new(2))).err(),
-            Some(IrqError::InvalidTarget)
-        );
+        assert!(matches!(
+            request(missing, Affinity::Cpu(BSP)),
+            Err(IrqError::Controller(_))
+        ));
+        assert!(matches!(
+            request(pit_line(), Affinity::Cpu(CpuId::new(2))),
+            Err(IrqError::Delivery(_))
+        ));
     }
     assert_eq!(free_vectors(BSP), free, "a failed request leaked a vector");
 
     let taken = drain(BSP);
-    assert_eq!(
-        request(pit_line(), Affinity::Cpu(BSP)).err(),
-        Some(IrqError::NoFreeIrq)
-    );
+    assert!(matches!(
+        request(pit_line(), Affinity::Cpu(BSP)),
+        Err(IrqError::Delivery(_))
+    ));
     taken.into_iter().for_each(TargetArch::free_target);
 
     let (handle, _) = request(pit_line(), Affinity::Cpu(BSP)).expect("nothing leaked");

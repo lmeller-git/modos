@@ -11,7 +11,6 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-thiserror = { workspace = true }
 irq-interfaces = { path = "../irq-interfaces" }
 
 [lints]

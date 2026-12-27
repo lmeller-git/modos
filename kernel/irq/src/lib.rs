@@ -39,7 +39,6 @@ use core::{
 use arch::TargetArch;
 pub use irq_interfaces::{
     Affinity,
-    IrqError,
     IrqHandler,
     IrqNum,
     IrqReturn,
@@ -55,11 +54,13 @@ use platform::TargetPlatform;
 extern crate std;
 
 mod claims;
+mod error;
 mod guard;
 mod slots;
 mod sync;
 
 use claims::Claim;
+pub use error::IrqError;
 pub use guard::MaskGuard;
 
 type Line = <TargetPlatform as platform::interface::interrupt::InterruptControllerCapability>::Line;
@@ -92,7 +93,7 @@ pub fn request_irq(
 
     let claim = Claim::new(spec.hwirq)?;
 
-    let target = TargetArch::alloc_target(affinity)?;
+    let target = TargetArch::alloc_target(affinity).map_err(IrqError::Delivery)?;
     let slot = match slots::slot(target) {
         Ok(slot) => slot,
         Err(err) => {
@@ -105,7 +106,7 @@ pub fn request_irq(
         Ok(line) => line,
         Err(err) => {
             TargetArch::free_target(target);
-            return Err(err);
+            return Err(IrqError::Controller(err));
         }
     };
 

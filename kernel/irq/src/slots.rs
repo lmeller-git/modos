@@ -42,13 +42,13 @@ pub(crate) fn irq_of(target: IrqTarget) -> IrqNum {
 pub(crate) fn slot(target: IrqTarget) -> Result<&'static AtomicPtr<Desc>, IrqError> {
     let table = IRQ_TABLE
         .on(target.cpu)
-        .ok_or(IrqError::NotInitialized)?
+        .ok_or(IrqError::NoTable(target))?
         .get_or_init(|| {
             alloc::boxed::Box::new([const { AtomicPtr::new(ptr::null_mut()) }; VECTORS])
         });
     table
         .get(target.vector as usize)
-        .ok_or(IrqError::InvalidTarget)
+        .ok_or(IrqError::NoSlot(target))
 }
 
 /// The descriptor published for `vector` on this CPU.

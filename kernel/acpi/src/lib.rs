@@ -62,29 +62,15 @@ pub struct InterruptConfig {
 }
 
 /// Firmware discovery failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// `AcpiError` does not implement `Error`, so it is printed instead of being a source.
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum InterruptConfigError {
-    /// The firmware tables are missing or malformed.
-    Firmware,
-    /// Firmware describes no APIC interrupt model.
-    NoApic,
-}
-
-#[derive(Debug)]
-pub enum ParseError {
+    #[error("the ACPI tables are missing or malformed: {0:?}")]
     Tables(AcpiError),
+    #[error("the ACPI platform description is malformed: {0:?}")]
     Platform(AcpiError),
-    /// The firmware describes no APIC interrupt model (PIC-only machine).
+    #[error("the firmware describes no APIC interrupt model")]
     NoApic,
-}
-
-impl From<ParseError> for InterruptConfigError {
-    fn from(error: ParseError) -> Self {
-        match error {
-            ParseError::Tables(_) | ParseError::Platform(_) => Self::Firmware,
-            ParseError::NoApic => Self::NoApic,
-        }
-    }
 }
 
 /// # Safety
@@ -95,24 +81,26 @@ pub unsafe fn parse(
     hhdm: Hhdm,
     rsdp: PhysAddr,
     nanos_since_boot: NanosFn,
-) -> Result<InterruptConfig, ParseError> {
+) -> Result<InterruptConfig, InterruptConfigError> {
     let handler = KernelAcpiHandler::new(hhdm, nanos_since_boot);
     // SAFETY: the caller guarantees a valid RSDP and tables readable through `hhdm`.
-    let tables =
-        unsafe { AcpiTables::from_rsdp(handler, rsdp.as_usize()) }.map_err(ParseError::Tables)?;
+    let tables = unsafe { AcpiTables::from_rsdp(handler, rsdp.as_usize()) }
+        .map_err(InterruptConfigError::Tables)?;
     let AcpiPlatform {
         interrupt_model,
         processor_info,
         tables,
         ..
-    } = AcpiPlatform::new(tables, handler).map_err(ParseError::Platform)?;
+    } = AcpiPlatform::new(tables, handler).map_err(InterruptConfigError::Platform)?;
 
     let InterruptModel::Apic(apic) = interrupt_model else {
-        return Err(ParseError::NoApic);
+        return Err(InterruptConfigError::NoApic);
     };
     // The APIC model was read from the MADT, so it exists.
-    let madt = tables.find_table::<Madt>().ok_or(ParseError::NoApic)?;
-    let lapic_nmis = local_nmis(madt.get().entries()).map_err(ParseError::Platform)?;
+    let madt = tables
+        .find_table::<Madt>()
+        .ok_or(InterruptConfigError::NoApic)?;
+    let lapic_nmis = local_nmis(madt.get().entries()).map_err(InterruptConfigError::Platform)?;
 
     let cpus = processor_info
         .map(|info| {

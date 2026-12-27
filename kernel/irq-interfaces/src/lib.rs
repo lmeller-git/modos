@@ -100,22 +100,5 @@ pub trait IrqHandler: Send + Sync {
     fn handle(&self, irq: IrqNum) -> IrqReturn;
 }
 
-/// Errors reported by the interrupt stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IrqError {
-    /// No free irq slot or delivery vector is left.
-    NoFreeIrq,
-    /// The line is already in use, or reserved by firmware.
-    AlreadyClaimed,
-    /// No interrupt controller covers the line.
-    NoController,
-    /// The target cannot be programmed into the controller.
-    InvalidTarget,
-    /// The interrupt stack has not been initialised.
-    NotInitialized,
-    /// The backend does not support the request.
-    Unsupported,
-}
-
 #[cfg(test)]
 extern crate std;

@@ -6,7 +6,7 @@ use core::{
 
 use arch_interfaces::{
     cpu::CpuDataCapability,
-    interrupt::{Affinity, IrqDeliveryCapability, IrqError, IrqTarget},
+    interrupt::{Affinity, IrqDeliveryCapability, IrqTarget},
 };
 use core_local::CLSLazyPtr;
 use early_log::early_println;
@@ -91,7 +91,20 @@ pub(crate) extern "x86-interrupt" fn irq_dispatch<const VEC: u8>(_f: InterruptSt
     end_interrupt();
 }
 
+/// Why no delivery target could be reserved.
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum IrqTargetError {
+    #[error("{0:?} does not exist")]
+    NoSuchCpu(CpuId),
+    #[error("interrupt delivery is not initialised on {0:?}")]
+    NotInitialized(CpuId),
+    #[error("{0:?} has no free interrupt vector")]
+    NoFreeVector(CpuId),
+}
+
 impl IrqDeliveryCapability for X86_64 {
+    type Error = IrqTargetError;
+
     const MAX_VECTORS: usize = 256;
 
     fn set_entry(entry: fn(IrqTarget)) {
@@ -99,16 +112,21 @@ impl IrqDeliveryCapability for X86_64 {
     }
 
     /// Picks a CPU allowed by `affinity` and a free vector for it.
-    fn alloc_target(affinity: Affinity) -> Result<IrqTarget, IrqError> {
+    fn alloc_target(affinity: Affinity) -> Result<IrqTarget, IrqTargetError> {
         let cpu = match affinity {
             Affinity::Cpu(cpu) if Self::core_exists(cpu) => cpu,
-            Affinity::Cpu(_) => return Err(IrqError::InvalidTarget),
+            Affinity::Cpu(cpu) => return Err(IrqTargetError::NoSuchCpu(cpu)),
             Affinity::Any => {
                 CpuId::new(NEXT_CPU.fetch_add(1, Ordering::Relaxed) % Self::cpu_count())
             }
         };
-        let vector = VECTORS.get_on(cpu).ok_or(IrqError::NotInitialized)?;
-        let vector = vector.lock().alloc().ok_or(IrqError::NoFreeIrq)?;
+        let vector = VECTORS
+            .get_on(cpu)
+            .ok_or(IrqTargetError::NotInitialized(cpu))?;
+        let vector = vector
+            .lock()
+            .alloc()
+            .ok_or(IrqTargetError::NoFreeVector(cpu))?;
         Ok(IrqTarget {
             cpu,
             vector: u32::from(vector),
@@ -302,11 +320,11 @@ mod tests {
 mod ktests {
     use alloc::{collections::BTreeSet, vec::Vec};
 
-    use arch_interfaces::interrupt::{Affinity, IrqDeliveryCapability, IrqError, IrqTarget};
+    use arch_interfaces::interrupt::{Affinity, IrqDeliveryCapability, IrqTarget};
     use kernel_types::cpu::CpuId;
     use ktest::kernel_test;
 
-    use super::is_external;
+    use super::{IrqTargetError, is_external};
     use crate::X86_64;
 
     /// Allocates every free vector of `cpu`.
@@ -316,7 +334,7 @@ mod ktests {
             match X86_64::alloc_target(Affinity::Cpu(cpu)) {
                 Ok(target) => taken.push(target),
                 Err(err) => {
-                    assert_eq!(err, IrqError::NoFreeIrq);
+                    assert_eq!(err, IrqTargetError::NoFreeVector(cpu));
                     return taken;
                 }
             }
@@ -344,7 +362,7 @@ mod ktests {
 
         assert_eq!(
             X86_64::alloc_target(Affinity::Cpu(CpuId::new(2))),
-            Err(IrqError::InvalidTarget)
+            Err(IrqTargetError::NoSuchCpu(CpuId::new(2)))
         );
 
         let any: Vec<IrqTarget> = (0..2)

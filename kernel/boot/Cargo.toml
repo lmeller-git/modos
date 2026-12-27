@@ -15,6 +15,7 @@ kernel-types = { path = "../kernel-types" }
 derive_more = { workspace = true }
 limine = { version = "0.6.5", optional = true }
 spin = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

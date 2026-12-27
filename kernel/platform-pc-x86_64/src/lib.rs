@@ -9,13 +9,15 @@ mod ioapic;
 mod pic;
 mod serial;
 
+use core::{convert::Infallible, fmt};
+
 use arch_x86_64_primitives::Primitive;
-pub use ioapic::IoApicLine;
+pub use ioapic::{IoApicError, IoApicLine};
 pub use kernel_acpi::{InterruptConfig, InterruptConfigError, MapMmioFn, NanosFn};
 use platform_interfaces::{
     debug::DebugOutCapability,
     power::{ExitCode, ShutdownCapability},
-    serial::{SerialWriteError, SerialWriterCapability},
+    serial::SerialWriterCapability,
 };
 use serial::Console;
 use spin::Lazy;
@@ -23,36 +25,44 @@ use uart_16550::SerialPort;
 
 pub struct PcX86_64;
 
-#[cfg(feature = "qemu-platform")]
+/// The PC backend has no way to restart the machine yet.
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+#[error("restarting is not supported")]
+pub struct RestartUnsupported;
+
 impl ShutdownCapability for PcX86_64 {
+    type Error = RestartUnsupported;
+
     fn shutdown(code: ExitCode) -> ! {
-        // SAFETY: port 0xf4 is QEMU's `isa-debug-exit` with this feature, and a write only ends the
-        // VM.
-        unsafe {
-            use x86_64::instructions::port::Port;
-            let mut port = Port::<u32>::new(0xf4);
-            let value = match code {
-                ExitCode::Success => 0x10,
-                ExitCode::Failure => 0x11,
-            };
-            port.write(value);
-        }
-        unreachable!()
+        #[cfg(feature = "qemu-platform")]
+        exit_qemu(code);
+        #[cfg(not(feature = "qemu-platform"))]
+        let _ = code;
+        halt()
     }
 
-    fn restart() -> ! {
-        panic!("not supported")
+    fn restart() -> Result<Infallible, RestartUnsupported> {
+        Err(RestartUnsupported)
     }
 }
 
-#[cfg(not(feature = "qemu-platform"))]
-impl ShutdownCapability for PcX86_64 {
-    fn shutdown(_: ExitCode) -> ! {
-        todo!()
-    }
+/// Ends the VM, if it has an `isa-debug-exit` device.
+#[cfg(feature = "qemu-platform")]
+fn exit_qemu(code: ExitCode) {
+    let value: u32 = match code {
+        ExitCode::Success => 0x10,
+        ExitCode::Failure => 0x11,
+    };
+    // SAFETY: port 0xf4 is QEMU's `isa-debug-exit` with this feature, and a write only ends the
+    // VM.
+    unsafe { x86_64::instructions::port::Port::new(0xf4).write(value) };
+}
 
-    fn restart() -> ! {
-        todo!()
+fn halt() -> ! {
+    x86_64::instructions::interrupts::disable();
+    loop {
+        // An NMI still wakes the cpu.
+        x86_64::instructions::hlt();
     }
 }
 
@@ -76,14 +86,14 @@ impl DebugOutCapability for PcX86_64 {
 }
 
 impl SerialWriterCapability for PcX86_64 {
-    fn write_str(msg: &str) -> Result<(), SerialWriteError> {
+    type Error = fmt::Error;
+
+    fn write_str(msg: &str) -> fmt::Result {
         Self::write_fmt(format_args!("{msg}"))
     }
 
-    fn write_fmt(args: core::fmt::Arguments<'_>) -> Result<(), SerialWriteError> {
-        SERIAL
-            .print(args)
-            .map_err(|_| SerialWriteError::Unknown { msg: "unknown" })
+    fn write_fmt(args: fmt::Arguments<'_>) -> fmt::Result {
+        SERIAL.print(args)
     }
 
     fn try_flush() -> bool {
