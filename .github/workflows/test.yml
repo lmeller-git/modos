@@ -40,7 +40,7 @@ jobs:
         run: cargo generate-lockfile
       # https://twitter.com/jonhoo/status/1571290371124260865
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # tag=v2.90.11
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # tag=v2.91.12
         with:
           tool: cargo-nextest
       - name: make test-host
@@ -89,7 +89,7 @@ jobs:
       - name: cargo update -Zminimal-versions
         run: cargo +nightly update -Zminimal-versions
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # tag=v2.90.11
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # tag=v2.91.12
         with:
           tool: cargo-nextest
       - name: make test-host
@@ -111,7 +111,7 @@ jobs:
       - name: Install QEMU
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # tag=v2.90.11
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # tag=v2.91.12
         with:
           tool: cargo-nextest
       # fetches Limine and OVMF first
@@ -157,7 +157,7 @@ jobs:
       - name: Install QEMU
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86
       - name: cargo install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # tag=v2.90.11
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # tag=v2.91.12
         with:
           tool: cargo-llvm-cov,cargo-nextest
       - name: cargo generate-lockfile
